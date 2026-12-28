@@ -48,6 +48,8 @@ class Archive:
     def __init__(self, path):
         self.db = sqlite3.connect(path, timeout=30)
         self.db.row_factory = sqlite3.Row
+        from .output_files import register_cleanup
+        register_cleanup(self.db)
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.execute("PRAGMA journal_mode=WAL")
         migrations = sorted(Path(__file__).with_name("migrations").glob("*.sql"))
