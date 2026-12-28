@@ -38,12 +38,13 @@ _CREATE = (r"(?:сними(?:те)?|снять|снимем|запиш(?:и(?:т
 _IDEA = r"(?:иде[яюи]|тем[ау]|сценарий|замысел|ideas?|pitch|script|concept|topic)"
 _GAP = r"(?: (?!пост[ауе]?\b|стать[юия]\b|post\b|article\b)\w+){0,6} "
 _PITCH = re.compile(
-    rf"\b(?:{_CREATE}|{_IDEA}|как насчет|how about|what about){_GAP}(?:{_MEDIUM}|{_PLATFORM})\b"
+    rf"\b(?:{_CREATE}|{_IDEA}|как насчет|how about|what about){_GAP}(?:видео\w*|{_MEDIUM}|{_PLATFORM})\b"
     rf"|\b(?:{_MEDIUM}|{_PLATFORM}) (?:{_IDEA}|стоит снять|стоит записать)\b"
     rf"|\b(?:обзор|разбор|сюжет|выпуск|гайд|review|tutorial|walkthrough) (?:для|for) {_PLATFORM}\b"
     rf"|\b(?:покаж(?:и|ите|ем)|расскаж(?:и|ите|ем)|show|explain) (?:в|на|in|on){_GAP}(?:{_MEDIUM}|{_PLATFORM})\b")
 _CAPABILITY = re.compile(
-    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|lets|allows?|enables?|users can|ability)(?: \w+){0,3} $")
+    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|в \w+ (?:теперь )?можно|"
+    r"lets|allows?|enables?|users can|can now|ability)(?: \w+){0,3} $")
 
 
 def video_pitch(value):
@@ -56,10 +57,16 @@ def video_pitch(value):
     text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
     text = re.sub(r"[\u200b-\u200f\ufeff*_]", "", text)
     for sentence in re.split(r"[.!?;]", text):
-        words = " ".join(re.findall(r"\w+", sentence))
-        for match in _PITCH.finditer(words):
-            if not _CAPABILITY.search(words[:match.start()]):
-                return True
+        # A pitch may span punctuation. Also check each clause independently
+        # so a capability cannot excuse a later instruction.
+        clauses = re.split(r"[,:–—]|\s-\s", sentence)
+        if len(clauses) > 1:
+            clauses.append(sentence)
+        for clause in clauses:
+            words = " ".join(re.findall(r"\w+", clause))
+            for match in _PITCH.finditer(words):
+                if not _CAPABILITY.search(words[:match.start()]):
+                    return True
     return False
 
 
