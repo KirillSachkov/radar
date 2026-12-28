@@ -147,3 +147,25 @@ class AudienceTests(unittest.TestCase):
         undone = self.report.compare("pilot", "reader", **query)
         self.assertEqual(undone["outcomes"]["own"]["write"], 0)
         self.assertEqual(undone["days"], after["days"])
+
+    def test_growth_counts_distinct_origins_and_flags_missing_coverage(self):
+        editor = self.editor()
+        item, = editor.run("pilot", at=AT)["assessments"]
+        for source, link, when in (("x", "https://example.org/1", DAY), ("y", "https://example.org/2", AT),
+                                   ("z", "https://example.org/2", AT), ("future", "https://example.org/3", LATER)):
+            self.archive.grant("pilot", source)
+            self.archive.ingest(dict(schema=1, mode="live", source=source, run=when, observed_at=when,
+                                     adapter_revision="demo:1", items=[dict(
+                external_id="1", text="Вышел Atlas", published_at=when, source_url=f"https://example.org/{source}",
+                links=[link])]))
+        report = self.report.explain("pilot", "reader", item["assessment_id"])
+        self.assertEqual(report["growth"], dict(previous=1, current=2, missing=["x"], delta=None))
+
+    def test_control_role_excludes_prior_assessments_with_control_evidence(self):
+        editor = self.editor()
+        self.add([post(1, text="Вышел Atlas в одной ленте")], observed=AT, channel=2)
+        item, = editor.run("pilot", at=AT)["assessments"]
+        self.add([post(1, text="Вышел Atlas в одной ленте")], observed=AT, channel=2, control=True)
+        with self.assertRaises(PermissionError):
+            self.report.explain("pilot", "reader", item["assessment_id"])
+        self.assertFalse(self.report.compare("pilot", "reader", start=DAY, at=AT, profile="telegram")["days"])
