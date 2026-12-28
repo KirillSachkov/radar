@@ -17,7 +17,7 @@ Use the full route for changing event identity, freshness, delivery policy, sour
 
 ## The owner decides also
 
-Ask for the owner's explicit approval before merging each PR. Keep it in draft until approval. A request to discuss, plan or prepare a spec does not start implementation. Keep the agreed requirements in [SPEC](../../SPEC.md) and reference the exact revision in the implementation Issue when assigned. Reserve parallel implementation for an explicit request.
+Ask for the owner's explicit approval before merging each PR. Keep it in draft until approval. A request to discuss, plan or prepare a spec does not start implementation. Keep the agreed requirements in [SPEC](../../SPEC.md) and reference the exact revision in the implementation Issue when assigned.
 
 ## Release
 

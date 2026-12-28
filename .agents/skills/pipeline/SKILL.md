@@ -1,27 +1,40 @@
 ---
 name: pipeline
-description: "Carry a change of this project from the owner's words to a delivered or released result. Use for every assignment to build, fix, change, merge or release: «сделай», «исправь», «выпусти», «сначала покажи», «вливай», and to resume such a task."
+description: "Carry a change of this project from the owner's words to a delivered or released result. Use for every assignment to build, fix, change, merge or release: «сделай», «исправь», «выпусти», «сначала покажи», «вливай», «реализуй» after a discussion, «составь спеку и выполни», and to resume such work."
 ---
 
 # Pipeline
 
-Other skills hold the craft of each step; this one holds their order. What this project decides stands in `docs/agents/project-settings.md`: read it first. Where it or this page differs from another skill, they win over that skill, and the settings win over this page. No settings yet → `setup-project`.
+Other skills hold the craft of each step; this one holds their order. What this project decides stands in `docs/agents/project-settings.md`: read it first. Where it or this page differs from another skill, they win over that skill, and the settings win over this page. No settings yet → `setup-project`; it is also what a skill means by `/setup-matt-pocock-skills`.
 
 ## The owner's words
 
 | Words | Where the work ends |
 | --- | --- |
 | «Сделай …», the default | Delivered: on the main branch, CI green there |
-| «Сделай и выпусти», «выпусти» | Released, and checked where people use it |
-| «Сначала покажи» | After the last judgement of the route, the owner gate left out: [waiting for the owner](#waiting-for-the-owner) |
+| «Сделай и выпусти», «выпусти» | Released, and checked where people use it. After «Сначала покажи» it includes «вливай» |
+| «Сначала покажи» | After the verification, on the small route after its one subagent, without the owner gate: [waiting for the owner](#waiting-for-the-owner) |
 | «Проверять не нужно» | As the words above say, without asking the owner to look. Every step still runs |
+| «Ок, реализуй», «выполняй» after a discussion | As «Сделай», often in a new thread: [where it runs](#where-the-work-runs) |
 | «Обсудим», «спланируй» | An answer. A spec or tickets when the owner asks for them. No code |
 
 Several assignments make a queue: finish one, then take the next. While one waits for the owner, go on with another.
 
+## Where the work runs
+
+A discussion leaves its rejected variants in the context, and the agent that builds should not carry them. The owner's own words, «здесь» or «в новой сессии», come first; otherwise:
+
+| Situation | Where |
+| --- | --- |
+| The chat began with this work, or it is already a thread made for it | Here |
+| A discussion, then a change of the documents or the small [route](#routes) | Here |
+| A discussion, then anything larger | A new thread: [new-thread.md](new-thread.md) |
+
 ## Steps
 
-One agent leads the task from start to end and writes all the code. A subagent starts with a fresh context, judges, returns its findings and changes nothing. It appears only where the author's eye is blind: review, verify, owner gate. [The route](#routes) says which steps a smaller change skips.
+These are the steps of a single task, built with `implement`. Work that does not fit one session and one PR, or that the owner calls a spec, goes by [spec.md](spec.md): `to-spec`, `to-tickets`, `implement-spec`, then the same steps from 5.
+
+One agent leads the task from start to end and writes its code. A subagent starts with a fresh context, judges, returns its findings and changes nothing. It appears only where the author's eye is blind: review, verify, owner gate. [The route](#routes) says which steps a smaller change skips.
 
 The settings name one of two ways of delivery. **PR**: read [pull-request.md](pull-request.md) before step 4. **Main**: the change is committed on a task branch and reaches the main branch at step 8.
 
@@ -34,23 +47,15 @@ The settings name one of two ways of delivery. **PR**: read [pull-request.md](pu
 7. **Owner gate.** One subagent runs `owner-gate` with [the conditions](owner-gate.md) and those of the settings. "Decision required" → [wait for the owner](#waiting-for-the-owner).
 8. **Deliver.** PR: `land.py merge`. Main: merge the main branch into yours, repeat the checks if that brought commits, then fast-forward and push. Then see CI on the main branch turn green; a red one is fixed or reverted before anything else. A cancelled run was replaced by a newer commit's: follow that one.
 9. **Release**, when the owner's words include it: [below](#release).
-10. **Finish.** Close the Issue with the result, unless the PR closed it. Clear what this task made, by the settings: its stands and processes, its `.evidence/`, worktree and branches; name what stays and why. Report: what works now, what was checked, where to look, what was not checked. A mistake that cost a round → `retro`: its candidates end the report, and the owner chooses which to build.
+10. **Finish.** Close the Issue with the result, unless the PR or the tracker's own rule does it; a task kept as a file is closed in the last commit before step 8. Clear what this task made, by the settings: its stands and processes, its `.evidence/`, worktree and branches; name what stays and why. Report: what works now, what was checked, where to look, what was not checked. A mistake that cost a round → `retro`: its candidates end the report, and the owner chooses which to build.
 
 ### After a failure
 
-Fix every finding in one pass, run the affected tests. Review the difference since the last reviewed commit, repeat step 5, verify the failed items and what the fix touches; on the small route one subagent does both after step 5. BLOCKED: remove the cause and verify again; a busy shared resource is a wait, not a failure. A wrong line in `docs/agents/verify.md` is mended in the same change and does not raise its route. When the same step fails a third time, stop: set `waiting` and tell the owner what was tried and what you recommend.
+Fix every finding in one pass, run the affected tests. Review the difference since the last reviewed commit, repeat step 5, verify the failed items and what the fix touches; on the small route one subagent does both after step 5. BLOCKED: remove the cause and verify again; a busy shared resource is a wait, not a failure. A wrong line in the project's verification instructions is mended in the same change: it does not raise the route, and only step 5 is repeated. When the same step fails a third time, stop: set `waiting` and tell the owner what was tried and what you recommend.
 
 ### Waiting for the owner
 
-Set `waiting` and say in the chat and in a comment on the Issue what you need: the question, or where to look, with up to four pictures. The PR is a draft; without a PR the branch stays unmerged. The owner wants to try it → start the program on the verified commit and give the address or the command. The next task needs a shared resource → free it and say how to bring this one back. After «вливай» go to step 8. A clean merge of the main branch into yours needs no second «вливай».
-
-### Large work
-
-Work that does not fit one session goes through `to-spec` and `to-tickets` first. The assignment is also the approval they ask for: publish the breakdown you would recommend, show it in the chat and start the first ticket. Ask only what the owner gate would call "Decision required".
-
-The spec becomes the body of the Issue from step 1, which stays `in-progress`. Its tickets are sub-issues, with «Что должно работать» in place of "Acceptance criteria". Take them one after another, blockers first, each through steps 2–8 from its own text and the spec. After the last one verify the spec's own list on the main branch, release if told to, and close the parent with the result.
-
-`implement-spec` starts several implementers at once: only when the owner asks for that.
+Set `waiting` and say in the chat and in a comment on the Issue what you need: the question, or where to look, with up to four pictures (`--attach` of `gh pr edit` and `gh issue comment`) and what differs from the agreement. The PR is a draft; without a PR the branch stays unmerged. The owner wants to try it → start the program on the verified commit and give the address or the command. The next task needs a shared resource → free it and say how to bring this one back. After «вливай» go to step 8. A clean merge of the main branch into yours needs no second «вливай».
 
 ## Routes
 
@@ -58,11 +63,11 @@ Choose by the whole diff and name the route in the report. In doubt take the ful
 
 | Route | Change | Steps |
 | --- | --- | --- |
-| Documents | Text that people read | No Issue, no subagents: read the diff yourself, then steps 5 and 8 |
+| Documents | Text that people read | No Issue, no subagents: read the diff yourself, then steps 5, 8 and the clearing of 10 |
 | Small | One contained place, without a new business rule: look, wording, order, showing what the program already knows, a fix whose test shows the fault | One subagent after step 5 replaces steps 4, 6 and 7: it reads the diff, tries the changed place by the verification skill, returns the verdict with its pictures but without a report file, and names anything [the conditions](owner-gate.md) call "Decision required" |
 | Full | Everything else | All |
 
-Always full, however small: money and prices; legal wording; sign-in, roles and who sees what; personal data; stored data and its migrations; contracts other programs rely on; mass messages; CI and release; agent instructions and skills. The settings may add to this list, say what a line of it means here, and draw "Small" narrower or wider.
+Always full, however small: money and prices; legal wording; sign-in, roles and who sees what; personal data; stored data and its migrations; contracts other programs rely on; mass messages; CI and the release scripts; agent instructions and skills. The settings may add to this list, say what a line of it means here, and draw "Small" narrower or wider.
 
 ## Release
 
