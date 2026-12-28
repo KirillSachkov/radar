@@ -63,6 +63,32 @@ class SearchTests(unittest.TestCase):
         models.budgets(10000, {"A": 8000})
         return Search(models)
 
+    def test_first_observation_controls_priority_and_embedding_charges(self):
+        self.archive.grant("mixed", "mixed")
+        for mode, text in (("archive", "older"), ("live", "fresh"), ("live", "older")):
+            self.archive.ingest(packet(source="mixed", run=mode+text, mode=mode,
+                                       items=[{"external_id": text, "text": text}]))
+        search = self.vectors()
+        search.models.allow("mixed", "mixed", providers=[URL], index=True)
+        budget = search.estimate("mixed", at=AT)["ceiling"] // 2
+        search.models.budgets(budget, {"mixed": budget})
+        search.index("mixed", at=AT)
+        self.assertEqual(self.calls, ["fresh"])
+        search.models.budgets(1000, {"mixed": 1000})
+        search.index("mixed", at=AT)
+        self.assertEqual(self.calls, ["fresh", "older"])
+        self.assertEqual([(row["mode"], row["cost"]) for row in search.models.usage("mixed")["stages"]],
+                         [("archive", 2), ("live", 2)])
+
+    def test_backlog_keeps_live_priority_across_bounded_batches(self):
+        self.archive.ingest(packet(run="old", mode="archive",
+                                   items=[{"external_id": "old", "text": "old"}]))
+        search = self.vectors()
+        for expected in (["Сбой обновления"], ["Работа восстановлена"], [], ["old"]):
+            self.calls.clear()
+            search.index("A", at=AT, batch_size=1)
+            self.assertEqual(self.calls, expected)
+
     def test_embedding_cost_dedupe_per_rights_and_model_offline_neighbors(self):
         search = self.vectors()
         estimate = search.estimate("A", at=AT)

@@ -52,7 +52,7 @@ def replay(archive, latest):
         db.execute("DELETE FROM bot_recipients")
         db.execute("UPDATE bot_settings SET paused=1")
         db.execute("UPDATE bot_delivery SET status='unknown' WHERE status='sending'")
-        db.execute("UPDATE bot_delivery SET status='paused' WHERE status='pending'")
+        db.execute("UPDATE bot_delivery SET status='paused' WHERE status IN ('pending','awaiting_assessment')")
         db.execute("UPDATE model_limits SET ceiling=0")
         db.execute("UPDATE installation SET saved=0,policy=NULL")
     db.execute("DETACH DATABASE journal")

@@ -68,16 +68,36 @@ class Search:
                     if "ready_at" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN ready_at TEXT")
 
-    def _documents(self, project, at, after=0, limit=-1, excluded=()):
-        return self.db.execute("""
+    def _documents(self, project, at, after=0, limit=-1, excluded=(), mode=None, *, pending=False):
+        params = dict(project=project, after=after, excluded=json.dumps(list(excluded)),
+                      mode=mode, at=cutoff(at), limit=limit)
+        unfinished = ""
+        if pending:
+            params["providers"] = json.dumps([r.url for r in self.models.vectors])
+            params["spaces"] = json.dumps([digest([project, r.url, r.model, r.dimensions])
+                                          for r in self.models.vectors])
+            unfinished = """
+                AND trim(coalesce(json_extract(v.content,'$.title'),'') ||
+                         coalesce(json_extract(v.content,'$.text'),'')) != ''
+                AND coalesce(julianday(json_extract(v.content,'$.published_at')),0) <= julianday(:at)
+                AND NOT EXISTS (
+                    SELECT 1 FROM search_docs d WHERE d.project=m.project AND d.version=v.id
+                    AND d.ready_at IS NOT NULL AND (
+                        NOT EXISTS (SELECT 1 FROM json_each(m.providers) p JOIN json_each(:providers) USING(value))
+                        OR EXISTS (SELECT 1 FROM search_links l WHERE l.doc=d.id AND l.ready_at IS NOT NULL
+                                   AND l.space IN (SELECT value FROM json_each(:spaces)))))
+                """
+        return self.db.execute(f"""
             SELECT v.id, p.source, v.content, m.providers
             FROM versions v CROSS JOIN publications p ON v.publication_id=p.id
             CROSS JOIN model_policy m ON p.source=m.source
-            WHERE m.project=? AND v.id>? AND m.can_index=1
-            AND p.source NOT IN (SELECT value FROM json_each(?)) AND EXISTS (
-                SELECT 1 FROM observations o JOIN batches b ON b.id=o.batch_id
-                WHERE o.version_id=v.id AND rtrim(b.observed_at,'Z')<=?)
-            ORDER BY v.id LIMIT ? """, (project, after, json.dumps(list(excluded)), cutoff(at), limit))
+            WHERE m.project=:project AND v.id>:after AND m.can_index=1
+            AND p.source NOT IN (SELECT value FROM json_each(:excluded)) AND (
+                SELECT :mode IS NULL OR b.mode=:mode FROM observations o JOIN batches b ON b.id=o.batch_id
+                WHERE o.version_id=v.id AND rtrim(b.observed_at,'Z')<=:at
+                ORDER BY rtrim(b.observed_at,'Z'),o.id LIMIT 1)
+            {unfinished}
+            ORDER BY v.id LIMIT :limit """, params)
 
     def estimate(self, project, *, at):
         """One pass over unique texts. Include the maximum cost of the full fallback chain."""
@@ -114,46 +134,84 @@ class Search:
             total = None if total is None or None in chain else total+sum(chain)
         return {"documents": documents, "requests": requests, "ceiling": total, "blocked": blocked}
 
-    def index(self, project, *, at, mode="live", exclude_sources=(), clock=None):
+    def _batch(self, project, at, excluded, lane, size):
+        # Rotate past failed requests. Once we reach the end, revisit unfinished versions.
+        row = self.db.execute("SELECT version FROM search_progress WHERE project=? AND mode=?",
+                              (project, lane)).fetchone()
+        after = row[0] if row else 0
+        rows = list(self._documents(project, at, after, size, excluded, lane, pending=True))
+        if not rows and after:
+            rows = list(self._documents(project, at, 0, size, excluded, lane, pending=True))
+        return rows
+
+    def _postings(self, project, rows, stamp):
+        count = 0
+        for row in rows:
+            text = document(row["content"])
+            if not text.strip():
+                continue
+            published = json.loads(row["content"])["published_at"]
+            doc = self.db.execute("""
+                INSERT OR IGNORE INTO search_docs(project,source,version,published,ready_at)
+                VALUES (?,?,?,?,?)""", (project, row["source"], row["id"],
+                                      cutoff(published) if published else None, stamp))
+            if doc.rowcount:
+                self.db.execute("INSERT INTO search_words(rowid,body) VALUES (?,?)",
+                                (doc.lastrowid, text))
+                count += 1
+            else:
+                self.db.execute("""UPDATE search_docs SET ready_at=? WHERE project=? AND version=?
+                                   AND ready_at IS NULL""", (stamp, project, row["id"]))
+        return count
+
+    def index(self, project, *, at, mode=None, exclude_sources=(), clock=None, batch_size=None):
         def ready():
             return cutoff(clock() if clock else at)
 
-        # Commit lexical postings before any potentially blocking call. Limit write lock duration.
-        count, after = 0, 0
-        while True:
-            with self.db:
-                self.db.execute("BEGIN IMMEDIATE")
-                rows = list(self._documents(project, at, after, 256, exclude_sources))
-                if not rows:
-                    break
-                after = rows[-1]["id"]
-                stamp = ready()
-                for row in rows:
-                    text = document(row["content"])
-                    if not text.strip():
-                        continue
-                    published = json.loads(row["content"])["published_at"]
-                    doc = self.db.execute("""
-                        INSERT OR IGNORE INTO search_docs(project,source,version,published,ready_at)
-                        VALUES (?,?,?,?,?)""", (project, row["source"], row["id"],
-                                              cutoff(published) if published else None, stamp))
-                    if doc.rowcount:
-                        self.db.execute("INSERT INTO search_words(rowid,body) VALUES (?,?)",
-                                        (doc.lastrowid, text))
-                        count += 1
-                    else:
-                        self.db.execute("""UPDATE search_docs SET ready_at=? WHERE project=? AND version=?
-                                           AND ready_at IS NULL""", (stamp, project, row["id"]))
         vectors = Counter()
-        if self.models.vectors:
+
+        def embed(rows, lane):
+            for row in rows:
+                response = self.models.embed(project, row["id"], at=at, mode="archive" if mode == "archive" else lane)
+                vectors[response["status"]] += 1
+                if response["status"] == "ok":
+                    self._link(project, row["id"], response, ready())
+
+        count = 0
+        if batch_size is not None:
+            if type(batch_size) is not int or batch_size < 1:
+                raise ValueError("Нужен положительный размер пакета")
+            for lane in ("live", "archive"):
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    rows = self._batch(project, at, exclude_sources, lane, batch_size)
+                    count += self._postings(project, rows, ready())
+                if self.models.vectors:
+                    embed(rows, lane)
+                if rows:
+                    with self.db:
+                        self.db.execute("INSERT OR REPLACE INTO search_progress VALUES (?,?,?)",
+                                        (project, lane, rows[-1]["id"]))
+                    batch_size -= len(rows)
+                    if not batch_size:
+                        break
+        else:
+            # Explicit bulk indexing commits all lexical postings before any external request.
             after = 0
-            while rows := list(self._documents(project, at, after, 256, exclude_sources)):
-                after = rows[-1]["id"]
-                for row in rows:
-                    response = self.models.embed(project, row["id"], at=at, mode=mode)
-                    vectors[response["status"]] += 1
-                    if response["status"] == "ok":
-                        self._link(project, row["id"], response, ready())
+            while True:
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    rows = list(self._documents(project, at, after, 256, exclude_sources))
+                    if not rows:
+                        break
+                    after = rows[-1]["id"]
+                    count += self._postings(project, rows, ready())
+            if self.models.vectors:
+                for lane in ("live", "archive"):
+                    after = 0
+                    while rows := list(self._documents(project, at, after, 256, exclude_sources, lane)):
+                        after = rows[-1]["id"]
+                        embed(rows, lane)
         return {"indexed": count, "vectors": dict(vectors)}
 
     def _link(self, project, version, response, stamp):

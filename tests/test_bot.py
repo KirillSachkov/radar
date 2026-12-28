@@ -50,17 +50,56 @@ class BotTests(unittest.TestCase):
         self.models = Models(self.archive, text=[Route(URL, "fixture", "fixture", 1, 1)], transport=fixture)
         self.models.budgets(2_000_000, {PROJECT: 2_000_000})
 
-    def post(self, source, text, when, *, primary=True, mode="live"):
+    def post(self, source, text, when, *, primary=True, mode="live", url=None):
         self.archive.grant(PROJECT, source)
         self.models.allow(PROJECT, source, providers=[URL])
         item = dict(external_id=text, text=text, primary=primary, published_at=when,
-                    source_url=f"https://example.org/{source}", links=["https://example.org/atlas"])
+                    source_url=url or f"https://example.org/{source}", links=["https://example.org/atlas"])
         self.archive.ingest(dict(schema=1, mode=mode, source=source, run=text, adapter_revision="demo:1",
                                  observed_at=when, items=[item]))
 
     def evaluate(self, when, **kwargs):
         return Editor(self.archive, self.models, self.config).run(
             PROJECT, at=when, on_saved=self.bot.on_saved, **kwargs)
+
+    def test_split_link_survives_revocation_before_digest(self):
+        self.config = {"profiles": {"tech-news": {"topic_dedup": False}}}
+        for source, text in (("a", "Вышел Atlas"), ("b", "Вышел Beam")):
+            self.post(source, text, at("09:00"), url="https://example.org/releases")
+        first, second = self.evaluate(at("09:05"))["assessments"]
+        self.archive.revoke(PROJECT, "a")
+        self.restart()
+        self.bot.tick(at=at("10:00"))
+        self.evaluate(at("10:01"))
+        self.bot.tick(at=at("10:02"))
+        self.assertEqual(self.bot.status(at=at("10:02"))["delivery"], {"revoked": 1, "sent": 1})
+        card, = self.wire.sent
+        self.assertIn("Вышел Beam", card["text"])
+        remaining, = self.bot.store.list(PROJECT, at=at("10:02"))
+        self.assertEqual(remaining["assessment_id"], second["assessment_id"])
+        self.assertNotIn(first["change_id"], str(remaining))
+        trace, = remaining["horizon_groups"]
+        self.assertEqual(trace["observation_ids"], [2])
+        self.assertEqual(trace["change_ids"], [second["change_id"]])
+
+    def test_reassessment_after_a_real_input_revocation_replaces_only_unsent_card(self):
+        self.config = {"profiles": {"tech-news": {"topic_dedup": False}}}
+        self.post("a", "Вышел Beam", at("09:00"))
+        self.post("b", "Вышел Beam", at("09:01"))
+        self.evaluate(at("09:05"))
+        self.archive.revoke(PROJECT, "a")
+        self.bot.tick(at=at("10:00"))
+        self.assertFalse(self.wire.sent)
+        self.evaluate(at("10:01"))
+        self.bot.tick(at=at("10:02"))
+        self.assertEqual(len(self.wire.sent), 1)
+        self.assertIn("https://example.org/b", self.wire.sent[0]["text"])
+        self.assertNotIn("https://example.org/a", self.wire.sent[0]["text"])
+        self.post("c", "Вышел Beam", at("10:03"))
+        self.archive.revoke(PROJECT, "b")
+        self.evaluate(at("10:04"))
+        self.bot.tick(at=at("18:00"))
+        self.assertEqual(len(self.wire.sent), 1)
 
     def test_release_and_access_change_survive_restart_as_two_messages(self):
         for source in ("github", "rss", "tg1", "tg2", "tg3"):

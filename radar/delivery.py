@@ -93,7 +93,7 @@ class Delivery:
                             (paused, *self.scope))
             if paused:
                 self.db.execute("UPDATE bot_delivery SET status='paused' WHERE project=? AND recipient=? "
-                                "AND status='pending'", self.scope)
+                                "AND status IN ('pending','awaiting_assessment')", self.scope)
 
     def on_saved(self, edition, selected):
         if edition["project"] != self.project or edition["mode"] != "live":
@@ -108,8 +108,11 @@ class Delivery:
             row = self.db.execute("""
                 INSERT INTO bot_delivery(project,recipient,change_id,queued,urgent,status)
                 VALUES (?,?,?,?,?,?)
-                ON CONFLICT(project,recipient,change_id) DO UPDATE SET urgent=max(urgent,excluded.urgent)
-                WHERE status='pending' RETURNING id""",
+                ON CONFLICT(project,recipient,change_id) DO UPDATE SET
+                    urgent=CASE WHEN status='pending' THEN max(urgent,excluded.urgent) ELSE excluded.urgent END,
+                    queued=CASE WHEN status='pending' THEN queued ELSE excluded.queued END,
+                    status=excluded.status
+                WHERE status IN ('pending','awaiting_assessment') RETURNING id""",
                 (*self.scope, item["change_id"], moment(edition["at"]).timestamp(), item["urgent"], state)).fetchone()
             if row:
                 self.db.execute("INSERT OR IGNORE INTO bot_cards VALUES (?,?)", (row[0], item["assessment_id"]))
@@ -170,8 +173,11 @@ class Delivery:
                                       or row["queued"] > slot.timestamp()+60):
                 return
             cards = self._cards(row["id"])
-            if not cards or not change:
+            if not change:
                 status = "revoked"
+            elif not cards:
+                # Evidence was withdrawn, but the event still has an authorized source.
+                status = "awaiting_assessment"
             elif ("superseded_by" in change or change["mode"] != "live" or
                   (row["urgent"] and not change["urgent"]) or
                   moment(at)-moment(change["first_seen_at"]) > timedelta(days=1)):

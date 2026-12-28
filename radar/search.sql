@@ -25,3 +25,8 @@ CREATE TABLE IF NOT EXISTS search_bands (
     PRIMARY KEY(space,band,key)
 );
 CREATE INDEX IF NOT EXISTS bands_by_key ON search_bands(key);
+
+CREATE TABLE IF NOT EXISTS search_progress (
+    project TEXT NOT NULL, mode TEXT NOT NULL, version INTEGER NOT NULL,
+    PRIMARY KEY(project,mode)
+);

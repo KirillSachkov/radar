@@ -4,7 +4,7 @@ import re
 
 from .archive import digest, utc
 from .assessments import Assessments
-from .events import Events, group_trace
+from .events import Events, group_trace, horizon_copies, observation_changes
 from .channels import excluded, subscriptions
 from .horizon import call, job, selected
 
@@ -186,16 +186,16 @@ class Editor:
             return {"status": response["status"], "value": value}
 
         active = {k: v for k, v in jobs.items() if v["status"] == "pending"}
-        copies = [dict(row, title=row["title"] or row["text"] or "", text=row["text"] or "")
-                  for row in self.originals.values()]
+        copies = horizon_copies(self.originals.values(), [])
         result = call("editor", broker=broker, config=self.config, jobs=active, at=at,
                       observations=copies) if active else {}
         grouped = result.get("groups", [])
         if copies and not active:
             grouped = call("groups", observations=copies)
         trace = {}
-        versions = {e["observation_id"]: e["version_id"] for j in jobs.values() for e in j["change"]["evidence"]}
-        for group in group_trace(grouped, [j["change"] for j in jobs.values()]):
+        changes = {j["change_id"]: j["change"] for j in jobs.values()}
+        by_observation = observation_changes(changes.values())
+        for group in group_trace(grouped, by_observation):
             for change in group["change_ids"]:
                 trace.setdefault(change, []).append(group)
         editions = []
@@ -210,18 +210,12 @@ class Editor:
                 job["urgent"] = False
         with db:
             db.execute("BEGIN IMMEDIATE")
-            saved = [job for job in jobs.values() if self.store.save(job)]
+            saved = [job for job in jobs.values() if self.store.save(job, by_observation)]
             if len(saved) != len(jobs):
                 # Revocation or a concurrent decision invalidates the combined render.
                 # Roll back all terminal states so surviving inputs can be retried.
                 db.rollback()
                 saved = []
-            else:
-                for job in saved:
-                    related = {versions[i] for group in job["horizon_groups"] if group["decision"] == "split"
-                               for i in group["observation_ids"]}
-                    if related:
-                        self.store.depend(job, related)
             if saved and result.get("assessment_ids"):
                 edition = dict(project=project, at=at, mode=mode, revision=self.revision,
                                edition_id=digest(result["assessment_ids"]),

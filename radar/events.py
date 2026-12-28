@@ -89,20 +89,30 @@ def episode_id(base, recoveries, item):
     return base
 
 
-def trace_groups(rows, changes, skipped):
-    originals = [dict(row, title=row["title"] or row["text"], text=row["text"] or "")
-                 for row in rows if row["source_url"]]
+def horizon_copies(rows, skipped):
+    originals = []
     for row in rows:
-        if not row["source_url"]:
+        if row["source_url"]:
+            originals.append(dict(row, title=row["title"] or row["text"] or "", text=row["text"] or ""))
+        else:
             skipped.append(dict(observation_id=row["observation_id"], reason="no_url"))
-    return group_trace(groups(originals) if originals else (), changes)
+    return originals
 
 
-def group_trace(grouped, changes):
+def trace_groups(rows, changes, skipped):
+    originals = horizon_copies(rows, skipped)
+    return group_trace(groups(originals) if originals else (), observation_changes(changes))
+
+
+def observation_changes(changes):
     by_observation = defaultdict(list)
     for change in changes:
         for item in change["evidence"]:
             by_observation[item["observation_id"]].append(change["change_id"])
+    return by_observation
+
+
+def group_trace(grouped, by_observation):
     result = []
     for group in grouped:
         ids = group["observation_ids"]

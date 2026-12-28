@@ -160,6 +160,27 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(store.get("news", old["assessment_id"])["reason"], "new_evidence")
         self.assertFalse(self.run_editor(config, at=later)["assessments"])
 
+    def test_withdrawn_primary_restores_budget_queue_only_for_current_replay(self):
+        editor = Editor(self.archive, self.models, {"profiles": {"tech-news": {}}})
+        self.models.budgets(0, {"news": 0})
+        initial, = editor.run("news", at=AT)["assessments"]
+        later = "2024-12-28T11:00:00Z"
+        self.ingest("primary", source="official", at=later, text="Atlas released.",
+                    published_at="2024-12-28T09:30:00Z")
+        replacement, = editor.run("news", at=later)["assessments"]
+        self.assertEqual((replacement["source"], replacement["reason"]), ("official", "budget"))
+        self.assertEqual(editor.estimate("news", at=AT)["candidates"], 0)
+        self.archive.revoke("news", "official")
+        self.models.budgets(100000, {"news": 100000})
+        self.assertFalse(editor.run("news", at=AT)["assessments"])
+        self.assertEqual(editor.estimate("news", at=later)["candidates"], 1)
+        self.assertEqual(editor.store.get("news", initial["assessment_id"])["status"], "superseded")
+        restored, = editor.run("news", at=later)["assessments"]
+        self.assertEqual((restored["source"], restored["status"]), ("feed", "selected"))
+        self.assertEqual(restored["assessment_id"], initial["assessment_id"])
+        self.assertEqual(restored["cutoff"], AT)
+        self.assertFalse(editor.run("news", at=later)["assessments"])
+
     def test_snapshot_replay_and_retry_with_a_later_clock(self):
         from radar.editor import Assessments
 

@@ -37,3 +37,18 @@ CREATE TRIGGER IF NOT EXISTS expire_edition AFTER DELETE ON edition_inputs
 BEGIN
     DELETE FROM editions WHERE edition_id=OLD.edition_id;
 END;
+
+-- A URL match is diagnostic, not an input to an independent card.
+CREATE TABLE IF NOT EXISTS assessment_splits (
+    assessment_id TEXT REFERENCES assessments ON DELETE CASCADE,
+    position INTEGER NOT NULL, project TEXT NOT NULL, source TEXT NOT NULL,
+    observation INTEGER REFERENCES observations ON DELETE CASCADE, changes TEXT NOT NULL,
+    PRIMARY KEY (assessment_id,position,observation),
+    FOREIGN KEY(project,source) REFERENCES grants ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS split_grants ON assessment_splits(project,source);
+CREATE INDEX IF NOT EXISTS split_observations ON assessment_splits(observation);
+CREATE TRIGGER IF NOT EXISTS expire_policy_splits AFTER DELETE ON model_policy
+BEGIN
+    DELETE FROM assessment_splits WHERE project=OLD.project AND source=OLD.source;
+END;

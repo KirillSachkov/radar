@@ -62,6 +62,95 @@ class Operations(unittest.TestCase):
             command(current)
             self.assertFalse(sent)
 
+    def test_editor_precedes_vectors_and_bounded_archive_work_resumes_on_restart(self):
+        from radar.models import Models, Route
+        from radar.editor_demo import fixture
+        from radar.service import edit
+
+        calls = []
+        url = "https://demo.invalid/v1"
+
+        def provider(route, body):
+            if route.dimensions:
+                calls.append(body["input"])
+                return dict(data=[dict(embedding=[1, 0])], usage=dict(prompt_tokens=2, total_tokens=2))
+            calls.append("editor")
+            return fixture(route, body)
+
+        def cycle(archive):
+            models = Models(archive, text=[Route(url, "text", "fixture", 1, 1)],
+                            vectors=[Route(url, "vectors", "fixture", 1, dimensions=2)], transport=provider)
+            models.allow("news", "demo", providers=[url], index=True)
+            models.budgets(100000, {"news": 100000})
+            return edit(archive, "news", models, {"profiles": {"tech-news": {}}}, AT, similarity=True)
+
+        with Archive(self.db) as archive:
+            archive.grant("news", "demo")
+            for mode, texts in (("archive", [f"old {i}" for i in range(100)]), ("live", ["Вышел Beam"])):
+                archive.ingest(dict(schema=1, mode=mode, source="demo", run=mode, observed_at=AT,
+                                    adapter_revision="demo:1", items=[dict(external_id=text, text=text,
+                                    source_url="https://example.org/news") for text in texts]))
+            result = cycle(archive)
+            self.assertTrue(result["editions"])
+            self.assertEqual(calls[0], "editor")
+            indexed = [v for v in calls if v != "editor"]
+            self.assertEqual(indexed[0], "Вышел Beam")
+            self.assertGreater(len(indexed), 1)
+            self.assertLess(len(indexed), 101)
+            self.assertEqual({row["mode"] for row in result["usage"]["stages"]}, {"archive", "live"})
+        calls.clear()
+        with Archive(self.db) as archive:
+            self.assertFalse(cycle(archive)["editions"])
+            self.assertTrue(calls)
+            self.assertTrue(all(v.startswith("old ") and v not in indexed for v in calls))
+
+    def test_slow_vector_provider_does_not_block_the_next_editor_run(self):
+        import os
+        from threading import Event, Thread
+        from unittest.mock import patch
+        from radar.models import Models
+        from radar.service import consumer
+        from radar.editor_demo import fixture
+
+        url = "https://demo.invalid/v1"
+        route = dict(url=url, model="fixture", key_env="DEMO_KEY", input_price=1)
+        options = dict(editor="editor.json", only=["tech-news"], interval=1, similarity=True,
+                       routes=[dict(route, output_price=1)], vectors=[dict(route, dimensions=2)])
+        pending, analyzed, stop = Event(), Event(), Event()
+
+        def provider(route, body):
+            if route.dimensions:
+                pending.set()
+                stop.wait(10)
+                return dict(data=[dict(embedding=[1, 0])], usage=dict(prompt_tokens=2, total_tokens=2))
+            analyzed.set()
+            return fixture(route, body)
+
+        def ingest(mode):
+            with Archive(self.db) as archive:
+                archive.grant("news", "demo")
+                models = Models(archive)
+                models.allow("news", "demo", providers=[url], index=True)
+                models.budgets(100000, {"news": 100000})
+                archive.ingest(dict(schema=1, mode=mode, source="demo", run=mode,
+                                    observed_at="2024-01-01T00:00:00Z",
+                                    adapter_revision="demo:1", items=[dict(external_id=mode,
+                                    text="Вышел Beam" if mode == "live" else "old",
+                                    source_url="https://example.org/news")]))
+
+        ingest("archive")
+        run = consumer(self.db, "news", options, ROOT / "examples", False)
+        with patch.dict(os.environ, DEMO_KEY="fixture"), patch("radar.models.post", provider):
+            worker = Thread(target=run, args=(stop,))
+            worker.start()
+            try:
+                self.assertTrue(pending.wait(5))
+                ingest("live")
+                self.assertTrue(analyzed.wait(6))
+            finally:
+                stop.set()
+                worker.join()
+
     def test_one_collection_independent_editions_and_handoff(self):
         options = ["--config", "examples/service.json"]
         self.cli("init", *options)

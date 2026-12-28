@@ -1,5 +1,6 @@
 """One owner-controlled installation. Sending requires a separate bot process."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import shutil
 import json
@@ -68,24 +69,30 @@ def apply(archive, settings, *, new):
     with db:
         db.execute("DELETE FROM bot_recipients")
         db.executemany("INSERT INTO bot_recipients VALUES (?,?)", recipients)
-        db.execute("""UPDATE bot_delivery SET status='revoked' WHERE status='pending' AND NOT EXISTS
+        db.execute("""UPDATE bot_delivery SET status='revoked'
+                      WHERE status IN ('pending','awaiting_assessment') AND NOT EXISTS
                       (SELECT 1 FROM bot_recipients r WHERE r.project=bot_delivery.project
                        AND r.recipient=bot_delivery.recipient)""")
         db.execute("UPDATE installation SET policy=?,managed=?",
                    (digest(policies(settings)), encode(sorted(managed))))
 
 
+def update_index(archive, name, models, at, clock):
+    return Search(models).index(name, at=at, exclude_sources=channels.excluded(archive, name),
+                                clock=clock, batch_size=4 if models.vectors else 256)
+
+
 def edit(archive, name, models, config, at, recipient=None, web_search=None, *, similarity=False, clock=None):
-    if similarity is True:
-        Search(models).index(name, at=at, exclude_sources=channels.excluded(archive, name), clock=clock)
-        if clock:
-            at = clock()
     editor = Editor(archive, models, config, web_search=web_search)
     bot = Bot(archive, name, recipient, None) if recipient is not None else None
-    return editor.run(name, at=at, on_saved=bot.on_saved if bot else None)
+    result = editor.run(name, at=at, on_saved=bot.on_saved if bot else None)
+    if similarity is True:
+        result["index"] = update_index(archive, name, models, at, clock)
+        result["usage"] = models.usage(name)
+    return result
 
 
-def publish_preview(archive, name, options, folder, offline, at):
+def publish_preview(archive, name, options, folder, offline, at, schedule_index=None):
     config = profiles(folder, options)
     search = None
     vectors = []
@@ -103,7 +110,10 @@ def publish_preview(archive, name, options, folder, offline, at):
             search = search_gateway(web, os.environ[web["key_env"]])
     models = Models(archive, text=routes, vectors=vectors, transport=fixture if offline else None)
     result = edit(archive, name, models, config, at, options.get("recipient"), search,
-                  similarity=options.get("similarity"), clock=None if offline else lambda: iso(time.time()))
+                  similarity=options.get("similarity") is True and schedule_index is None,
+                  clock=None if offline else lambda: iso(time.time()))
+    if options.get("similarity") is True and schedule_index:
+        schedule_index(vectors, at)
     result["daily"] = daily(archive, name, options, config, at)
     return result
 
@@ -152,11 +162,27 @@ def consumer(path, name, options, folder, offline):
     if type(interval) is not int or interval < 1:
         raise ValueError("Нужен положительный интервал редактора")
 
+    def index(vectors, at):
+        try:
+            with Archive(path) as archive:
+                update_index(archive, name, Models(archive, vectors=vectors), at, lambda: iso(time.time()))
+        except Exception:
+            emit(dict(event="index_error", project=name))
+
     def run(stop):
-        with Archive(path) as archive:
+        # One outstanding batch per project. A slow vector provider cannot delay
+        # the editor or build up a second, unbounded queue of old snapshots.
+        with Archive(path) as archive, ThreadPoolExecutor(max_workers=1) as pool:
+            current = None
+
+            def schedule_index(vectors, at):
+                nonlocal current
+                if not stop.is_set() and (current is None or current.done()):
+                    current = pool.submit(index, vectors, at)
+
             while not stop.is_set():
                 try:
-                    result = publish_preview(archive, name, options, folder, offline, iso(time.time()))
+                    result = publish_preview(archive, name, options, folder, offline, iso(time.time()), schedule_index)
                 except Exception:
                     # An invalid response or provider timeout must not halt ingestion.
                     emit(dict(event="editor_error", project=name))
