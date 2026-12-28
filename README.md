@@ -2,7 +2,9 @@
 
 Что изменилось сегодня, какой инструмент стоит попробовать и о чём написать в Telegram? Radar собирает для этих решений одни и те же материалы. Для каждого ответа он показывает основания, даты и ссылки.
 
-**28 декабря 2026 – локальная демонстрация.** Кирилл утвердил [спецификацию первой версии](SPEC.md). Цель – открытый движок непрерывного мониторинга и личный Telegram-бот. Архив работает на демонстрационных данных. Сбор по расписанию, оценка и доставка ещё не запущены. Действующий ai-news-bot работает отдельно.
+**28 декабря 2026 – локальный пилот.** Один процесс собирает публикации по расписанию и готовит независимые выпуски для нескольких проектов. Личный бот работает через отдельную очередь. На синтетических данных проверены установка, восстановление и нагрузка на Linux с 4 ГиБ памяти. Рабочие источники и доставка не подключены. Действующий ai-news-bot работает отдельно.
+
+**[Установить и запустить](docs/operations.md)** · **[Результаты проверок R01–R21](docs/acceptance.md)** · [Режимы Horizon H01–H23](docs/horizon-evidence.md)
 
 **[Читать спецификацию](SPEC.md)** · [Что показала проверка Horizon](docs/research/horizon.md) · [Каналы и кандидаты](docs/channels.md) · [Обсуждение](https://github.com/KirillSachkov/radar/issues/1)
 
@@ -35,14 +37,15 @@ flowchart LR
 
 ## Запуск без ключей
 
-Нужны Git, Python 3.10+ и uv. Первый шаг скачивает закреплённый Horizon и зависимости. Остальные команды работают без сети.
+Нужны Git, Python 3.10+ с SQLite 3.38+ и uv. Первый шаг скачивает закреплённый Horizon и зависимости. Остальные команды работают без сети.
 
 ```sh
 python3 scripts/build_horizon.py
-python3 -m radar demo
-python3 -m radar report
-python3 -m radar groups
-python3 scripts/check.py
+python3 -m radar.service --db .local/pilot.db init --config examples/service.json
+python3 -m radar.service --db .local/pilot.db once --config examples/service.json --at 2026-12-28T09:10:00Z
+python3 -m radar.service --db .local/pilot.db status
 ```
 
-Две ленты из [первого](examples/feed-1.xml) и [второго](examples/feed-2.xml) окон дают три публикации и четыре наблюдения. При повторном запуске результат остаётся прежним. `report` читает SQLite, `groups` показывает объединение Horizon на копиях. [Подробности проверки](docs/development.md).
+Используйте новый файл для `init`. Из одного демонстрационного релиза проект news получит новость, инструмент и ракурс для Telegram, проект tools – только инструмент. Текст в `editions[0].markdown.ru`. При повторном `once` с тем же временем новых выпусков нет.
+
+[Мониторинг](docs/monitor.md) · [Архив Telegram](docs/telegram-history.md) · [Редактор](docs/editor.md) · [Отклик](docs/audience.md) · [Бот](docs/bot.md) · [API и MCP](docs/api.md) · [Другие выходы](docs/outputs.md)

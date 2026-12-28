@@ -9,7 +9,6 @@ import runpy
 import socket
 import sys
 
-import httpx
 
 
 def offline(event, args):
@@ -31,6 +30,9 @@ def answer(system):
 
 async def send(self, request, **kwargs):
     host = request.url.host
+    if host == "feed.invalid" and Path("control.xml").is_file():
+        return httpx.Response(200, request=request, headers={"Content-Type": "application/rss+xml"},
+                              text=Path("control.xml").read_text())
     if host == "feed.invalid":
         now = datetime.now(timezone.utc)
         items = "".join(
@@ -40,6 +42,9 @@ async def send(self, request, **kwargs):
         return httpx.Response(200, request=request, headers={"Content-Type": "application/rss+xml"},
                               text=f'<rss version="2.0"><channel>{items}</channel></rss>')
     if host == "model.invalid":
+        if Path("control.xml").is_file():
+            with Path("requests").open("a") as out:
+                print("model", file=out)
         system = json.loads(request.content)["messages"][0]["content"]
         message = dict(role="assistant", content=json.dumps(answer(system)))
         data = dict(id="fixture", object="chat.completion", created=1, model="demo",
@@ -57,6 +62,8 @@ async def send(self, request, **kwargs):
 
 
 if __name__ == "__main__":
+    import httpx
+
     sys.addaudithook(offline)
     socket.getaddrinfo = lambda host, port, **kwargs: [(2, 1, 6, "", ("8.8.8.8", port))]
     httpx.AsyncClient.send = send
@@ -66,4 +73,13 @@ if __name__ == "__main__":
         package = Path(importlib.util.find_spec("src").origin).parent
         shutil.copytree(package, "src", ignore=shutil.ignore_patterns("__pycache__"))
         sys.path.insert(0, str(Path.cwd()))
+    if Path("control.xml").is_file():
+        import src.orchestrator
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromisoformat(Path("control.at").read_text()).astimezone(tz)
+
+        src.orchestrator.datetime = Clock
     runpy.run_path(sys.argv[0], run_name="__main__")
