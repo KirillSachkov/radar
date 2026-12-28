@@ -4,12 +4,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from .horizon import PYTHON, verify_build
+from .horizon import BUILDS, job, selected, verify_build
 
 
 def command(name, *args):
     wrapper = Path(__file__).with_name("workers") / "native.py"
-    return [PYTHON, "-I", "-B", wrapper, PYTHON.with_name(name), *args]
+    python = BUILDS / selected()["commit"] / ".venv/bin/python"
+    return [python, "-I", "-B", wrapper, python.with_name(name), *args]
 
 
 def environment(root):
@@ -33,8 +34,9 @@ def configure(root, *, notify=False):
     return path
 
 
+@job()
 def probe_cli():
-    build = verify_build()
+    build = verify_build(selected())
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
 
@@ -58,13 +60,15 @@ def probe_cli():
                     recipients=(root / "recipients").read_text().splitlines())
 
 
+@job()
 def probe_mcp():
-    build = verify_build()
+    build = verify_build(selected())
     client = Path(__file__).with_name("workers") / "mcp_probe.py"
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         configure(root, notify=True)
-        args = [PYTHON, "-I", "-B", client, *command("horizon-mcp")[1:]]
+        server = command("horizon-mcp")
+        args = [*server[:3], client, *server[1:]]
         result = subprocess.run(args, cwd=root, env=environment(root), capture_output=True,
                                 text=True, timeout=90)
         if result.returncode:
@@ -74,4 +78,5 @@ def probe_mcp():
 
 
 if __name__ == "__main__":
-    print(json.dumps(dict(cli=probe_cli(), mcp=probe_mcp()), ensure_ascii=False, indent=2))
+    with job():
+        print(json.dumps(dict(cli=probe_cli(), mcp=probe_mcp()), ensure_ascii=False, indent=2))

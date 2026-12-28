@@ -1,3 +1,4 @@
+CREATE TABLE IF NOT EXISTS bot_recipients (project TEXT PRIMARY KEY, recipient INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bot_settings (
     project TEXT, recipient INTEGER, settings TEXT NOT NULL, paused INTEGER DEFAULT 0,
     next_update INTEGER DEFAULT 0,

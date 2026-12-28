@@ -8,6 +8,7 @@ import socket
 from tempfile import TemporaryDirectory
 
 from pydantic import ValidationError
+from . import groups
 from rich.console import Console
 from src.ai.analyzer import ContentAnalyzer
 from src.ai.enricher import ContentEnricher
@@ -82,7 +83,10 @@ class Tools(ToolRegistry):
 
 async def run(request):
     with socket.socket(fileno=request["channel"]) as sock, sock.makefile("rb") as stream:
-        return await process(request, Client(sock, stream))
+        grouped = await groups.run(request)
+        result = await process(request, Client(sock, stream))
+        result["groups"] = [{k: v for k, v in g.items() if k != "item"} for g in grouped]
+        return result
 
 
 def load_profiles(options):

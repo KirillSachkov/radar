@@ -18,6 +18,42 @@ def replay(name, start=START, end=END, **overrides):
 
 
 class Sources(unittest.TestCase):
+    def test_operator_confirms_feed_and_release_body_for_urgent_delivery(self):
+        from radar.events import Events
+        from radar.editor_demo import fixture
+        from radar.models import Route
+        from radar.service import edit
+        from radar.bot import Bot
+
+        at = "2026-12-27T12:05:00Z"
+        release = EXAMPLES["releases"]["fixtures"][0]["json"][0]
+        feeds = {"rss": [{"text": EXAMPLES["rss"]["fixtures"][0]["text"].replace(
+            "Анонс", "Atlas outage").replace("</item>", "<primary>true</primary></item>")}],
+                 "releases": [{"json": [dict(release, body="Opened access", primary=True)]}]}
+        with Archive(":memory:") as archive:
+            route = Route("https://demo.invalid/v1", "fixture", "fixture", 1, 1)
+            models = Models(archive, text=[route], transport=fixture)
+            models.budgets(1000000, {"news": 1000000})
+            for name, responses in feeds.items():
+                for trusted in (False, True):
+                    source = f"{name}-{trusted}"
+                    archive.grant(source, source)
+                    config = dict(EXAMPLES[name]["config"], trusted_primary=trusted)
+                    packet = collect(source=source, run=at, start=START, end=at, config=config, fixtures=responses)
+                    archive.ingest(packet)
+                    change, = [c for c in Events(archive).pending(source, at=at, assessed=set())
+                               if c["action"] in ("outage", "access")]
+                    self.assertEqual(change["confirmed"], trusted)
+                    self.assertEqual(change["urgent"], trusted)
+                    if trusted:
+                        self.assertEqual(change["event_at"], "2026-12-27T12:00:00Z")
+                        archive.grant("news", source)
+                        models.allow("news", source, providers=[route.url])
+            edit(archive, "news", models, {"profiles": {"tech-news": {"purpose": "urgent", "topic_dedup": False}}}, at, 1)
+            sent = []
+            Bot(archive, "news", 1, lambda _, payload: sent.append(payload)).tick(at=at)
+            self.assertEqual([p["disable_notification"] for p in sent], [False, False])
+
     def test_release_dates_are_distinct_from_daily_chart_observations(self):
         with Archive(":memory:") as archive:
             for name in ("trending", "releases"):

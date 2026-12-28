@@ -49,6 +49,7 @@ def replay(archive, latest):
         if "bot_cards" in tables:
             db.execute("""INSERT INTO main.bot_cards SELECT c.* FROM journal.bot_cards c
                           JOIN main.assessments USING(assessment_id)""")
+        db.execute("DELETE FROM bot_recipients")
         db.execute("UPDATE bot_settings SET paused=1")
         db.execute("UPDATE bot_delivery SET status='unknown' WHERE status='sending'")
         db.execute("UPDATE bot_delivery SET status='paused' WHERE status='pending'")

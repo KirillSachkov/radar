@@ -49,6 +49,28 @@ class Updates(unittest.TestCase):
             with self.assertRaises(ValueError):
                 propose(Path(root), {**report, "candidate": dict(pin, commit="b" * 40)})
 
+    def test_activation_rejects_misreported_candidate_even_with_clean_summary(self):
+        from radar.updates import compare
+        import os
+        import subprocess
+        import sys
+
+        proof = dict(schema=1, sources={"telegram": [1]}, tests=True, upstream=True,
+                     editor={"calls": 3}, inputs="same", delivery=0, inventory={"profiles": ["tech-news"]})
+        old = dict(PIN, commit="1" * 40)
+        report = compare(old, PIN, proof, dict(proof, delivery=1))
+        self.assertEqual(report["candidate_result"]["delivery"], 1)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / PIN["commit"]).symlink_to(BUILD)
+            (root / "active.json").write_text(json.dumps(dict(active=old)))
+            report.update(blocked=[], diff={})
+            script = "from radar.updates import activate\nactivate(" + repr(report) + ")"
+            run = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True,
+                                 env=dict(os.environ, RADAR_HORIZON_ROOT=folder))
+            self.assertIn(b"ValueError", run.stderr)
+            self.assertEqual(json.loads((root / "active.json").read_text())["active"], old)
+
     def test_inventory_and_next_release_modes(self):
         from radar.horizon import call
         from radar.qualification import next_modes
@@ -133,6 +155,10 @@ with Archive(":memory:") as archive:
     assert NEW in packet()["adapter_revision"]
     assert deliver() == "duplicate"
     rollback()
+    from radar.native import command
+    from radar.quality import evaluate
+    assert OLD in str(command("horizon")[0])
+    assert evaluate()["revision"] == OLD
     assert OLD in packet()["adapter_revision"]
     assert not editor.run("news", at=at)["editions"]
     assert len(archive.observations("news")) == len(receiver) == len(outlet.journal()) == 1
@@ -140,6 +166,22 @@ with Archive(":memory:") as archive:
             settings = dict(OLD=old["commit"], NEW=PIN["commit"], BODY=(ROOT / "examples/feed-1.xml").read_text())
             subprocess.run([sys.executable, "-c", f"globals().update({settings!r})\n" + script],
                            cwd=root, env=env, check=True)
+
+    def test_every_stable_release_since_pin_is_checked_once_across_pages(self):
+        from scripts.horizon_update import releases
+        from io import BytesIO
+
+        tags = {PIN["tag"]: PIN["commit"], "v2.1.1": "a"*40, "v2.1.2": "b"*40,
+                "v2.1.3": "c"*40, "v2.1.4": "c"*40}
+        pages = [[dict(tag_name=t) for t in ("v2.1.4", "v2.1.3", "v2.1.2")],
+                 [dict(tag_name="v2.1.1"), dict(tag_name="v2.1.5", prerelease=True),
+                  dict(tag_name=PIN["tag"]), dict(tag_name="v1.0.0")], []]
+
+        def read(url, timeout):
+            return BytesIO(json.dumps(pages[int(url.split("=")[-1])-1]).encode())
+
+        history = [dict(tag="v2.1.2", commit="b"*40)]
+        self.assertEqual([p["commit"] for p in releases(tags, history, read)], ["a"*40, "c"*40])
 
     def test_weekly_and_manual_discovery_deduplicate_by_peeled_sha(self):
         from radar.updates import discover

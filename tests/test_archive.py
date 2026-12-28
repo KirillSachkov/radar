@@ -30,6 +30,9 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(report["accepted"], 2)
         with Archive(self.path) as archive:
             self.assertEqual(archive.ingest(packet()), report)
+            self.assertEqual(archive.ingest(packet(adapter_revision="rolled-back")), report)
+            with self.assertRaises(ValueError):
+                archive.ingest(packet(adapter_revision="rolled-back", items=[]))
             self.assertEqual(archive.reports("news"), [report])
             self.assertEqual(archive.cursor("rss:demo"), "page2")
             rows = archive.observations("news")

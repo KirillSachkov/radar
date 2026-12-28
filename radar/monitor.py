@@ -57,6 +57,18 @@ def emit(data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
+def once(queue, inputs):
+    remaining = set(inputs)
+    queue.targets = remaining
+
+    def fetch(job):
+        remaining.remove((job.source, job.mode))
+        return collect(inputs, job, queue.archive)
+
+    while queue.step(fetch):
+        pass
+
+
 def serve(path, inputs, observer, *, consumers=()):
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -122,15 +134,7 @@ def main():
             inputs = configure(queue, args.config, args.grant_project)
             if args.command == "run":
                 return serve(args.db, inputs, queue)
-            remaining = set(inputs)
-            queue.targets = remaining
-
-            def fetch(job):
-                remaining.remove((job.source, job.mode))
-                return collect(inputs, job, archive)
-
-            while queue.step(fetch):
-                pass
+            once(queue, inputs)
         elif args.command != "status":
             if not getattr(queue, args.command)(args.source, args.mode):
                 raise ValueError("Изменения невозможны")

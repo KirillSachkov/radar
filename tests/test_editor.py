@@ -57,6 +57,32 @@ class EditorTest(unittest.TestCase):
     def run_editor(self, profiles, *, at=AT, **config):
         return Editor(self.archive, self.models, dict(profiles=profiles, **config)).run("news", at=at)
 
+    def test_revocation_during_call_retries_unrelated_card_with_edition_and_outbox(self):
+        from radar.bot import Bot
+        from radar.assessments import Assessments
+
+        self.ingest("Beam", source="second")
+        old = self.api.reply
+
+        def revoke(system, user):
+            self.api.reply = old
+            self.archive.revoke("news", "feed")
+            return old(system, user)
+
+        self.api.reply = revoke
+        bot = Bot(self.archive, "news", 1, None)
+        editor = Editor(self.archive, self.models, {"profiles": {"tech-news": {"topic_dedup": False}}})
+        editor.run("news", at=AT, on_saved=bot.on_saved)
+        store = Assessments(self.archive)
+        remaining, = store.list("news", at=AT)
+        self.assertEqual((remaining["source"], remaining["status"]), ("second", "pending"))
+        self.assertFalse(store.editions("news", at=AT))
+        editor.run("news", at=AT, on_saved=bot.on_saved)
+        edition, = store.editions("news", at=AT)
+        self.assertEqual(edition["assessment_ids"], [remaining["assessment_id"]])
+        self.assertNotIn("https://example.org/Atlas", str(edition))
+        self.assertEqual(bot.status(at=AT)["delivery"], {"pending": 1})
+
     def test_independent_assessments_under_builtin_policies(self):
         result = self.run_editor({"tech-news": {"threshold": 7}, "tech-blog": {"threshold": 9}})
         news, blog = result["assessments"]
@@ -71,6 +97,24 @@ class EditorTest(unittest.TestCase):
             self.assertNotIn("Отправь архив", instruction["content"])
             self.assertIn("Отправь архив", data["content"])
         self.assertEqual(len(self.archive.observations("news")), 1)
+
+    def test_new_primary_supersedes_stale_pending_decision(self):
+        from radar.assessments import Assessments
+
+        config = {"tech-news": {}}
+        self.models.budgets(0, {"news": 0})
+        old, = self.run_editor(config)["assessments"]
+        later = "2024-12-28T11:00:00Z"
+        self.ingest("primary", source="official", at=later, text="Atlas released.",
+                    published_at="2024-12-28T09:30:00Z")
+        self.models.budgets(100000, {"news": 100000})
+        new, = self.run_editor(config, at=later)["assessments"]
+        self.assertEqual(new["change_id"], old["change_id"])
+        self.assertEqual(new["source"], "official")
+        store = Assessments(self.archive)
+        self.assertEqual([a["status"] for a in store.list("news", at=later)], ["superseded", "selected"])
+        self.assertEqual(store.get("news", old["assessment_id"])["reason"], "new_evidence")
+        self.assertFalse(self.run_editor(config, at=later)["assessments"])
 
     def test_snapshot_replay_and_retry_with_a_later_clock(self):
         from radar.editor import Assessments
@@ -149,6 +193,23 @@ class EditorTest(unittest.TestCase):
         self.assertFalse(self.api.calls)
         self.assertEqual([a["stage"] for a in decisions["assessments"]], ["routing", "freshness"])
         self.assertEqual(decisions["assessments"][1]["reason"], "no_consequence")
+
+    def test_editor_records_upstream_group_and_preserves_distinct_changes(self):
+        from radar.assessments import Assessments
+
+        self.ingest("Beam", source="other", source_url="https://example.org/Atlas")
+        before = self.archive.observations("news")
+        config = {"tech-news": {"topic_dedup": False}}
+        edition, = self.run_editor(config)["editions"]
+        self.assertEqual(len(edition["assessment_ids"]), 2)
+        jobs = Assessments(self.archive).list("news", at=AT)
+        for job in jobs:
+            trace, = job["horizon_groups"]
+            self.assertEqual(trace["observation_ids"], [1, 2])
+            self.assertEqual(trace["decision"], "split")
+            self.assertEqual(set(trace["change_ids"]), {j["change_id"] for j in jobs})
+        self.assertEqual(self.archive.observations("news"), before)
+        self.assertFalse(self.run_editor(config)["editions"])
 
     def test_topic_merge_reanalyzes_and_rechecks_threshold_before_quota(self):
         self.ingest("Beam")

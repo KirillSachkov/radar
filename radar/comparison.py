@@ -9,8 +9,8 @@ VARIANTS = ("baseline", "topic", "own", "references")
 
 
 def contaminated(archive, project):
-    """Exclude decisions made before a channel was moved to the control group."""
-    held = channels.excluded(archive, project)
+    """Hide decisions whose inputs are no longer available for news."""
+    held = channels.excluded(archive, project, role="news")
     if not held:
         return set()
     rows = archive.db.execute("""

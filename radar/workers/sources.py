@@ -128,6 +128,10 @@ async def scrape(request, exchange, pages):
     outcome, = report.outcomes
     items = [observation(row) for row in outcome.items
              if "trending_period" in row.metadata or row.published_at <= end]
+    if options.get("trusted_primary") is True and (
+            kind == "rss" or kind == "github" and settings["type"] == "repo_releases"):
+        for item in items:
+            item["primary"] = True
     if kind == "openbb":
         for item in items:
             item["precision"] = precision.get(item["source_url"], "unknown")

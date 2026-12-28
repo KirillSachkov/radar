@@ -13,7 +13,7 @@ from .archive import digest
 from .audience import Audience
 from .editor import Editor
 from .events import Events
-from .horizon import PIN, rss_packet, verify_build
+from .horizon import job, selected as release, rss_packet, verify_build
 from .models import Models, Route
 from .native import configure, command, environment
 from .workers.native import answer
@@ -41,8 +41,9 @@ def corpus():
     return '<rss version="2.0"><channel>' + "".join(items) + '</channel></rss>'
 
 
+@job()
 def native(body):
-    verify_build()
+    verify_build(release())
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         path = configure(root)
@@ -103,6 +104,7 @@ def references(archive):
                        handle, "2026-12-26T10:00:00Z").ingest(archive, "pilot")
 
 
+@job()
 def evaluate():
     body = corpus()
     baseline = native(body)
@@ -137,7 +139,7 @@ def evaluate():
                                                              profile="tech-news", limit=10)
         orders = {name: [labels[k] for k in ids] for name, ids in comparison["days"][0]["orders"].items()}
     return dict(horizon=baseline, originals=originals, radar=radar, orders=orders, **check_pairs(changes),
-                revision=PIN["commit"], at=AT, inputs=digest([body, rules]), owner_precision=None)
+                revision=release()["commit"], at=AT, inputs=digest([body, rules]), owner_precision=None)
 
 
 def shadow(days):

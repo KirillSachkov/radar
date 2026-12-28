@@ -37,12 +37,14 @@ class Bot(Delivery):
                     link_preview_options={"is_disabled": True}, reply_markup=dict(inline_keyboard=keyboard))
 
     def message(self, cards, *, urgent=False):
+        self.require_access()
         text = views.card_text(self, cards, urgent)
         target = next((c for c in cards if c["purpose"] == "telegram"), cards[0])
         key = target["assessment_id"][:32]
         return self._reply(text, {k: f"{v} {key}" for k, v in ACTIONS.items()}, urgent=urgent)
 
     def poll(self, *, at):
+        self.require_access()
         offset = self._settings()["next_update"]
         updates = self.transport("getUpdates", dict(offset=offset, timeout=10,
                                                    allowed_updates=["message", "callback_query"]))
@@ -78,7 +80,8 @@ class Bot(Delivery):
                 self.transport("answerCallbackQuery", {"callback_query_id": callback["id"]})
             except (Rejected, OSError):
                 pass
-        self.transport("sendMessage", reply)
+        if self.authorized(*self.scope):
+            self.transport("sendMessage", reply)
 
     def _route(self, command, callback, at):
         action, _, args = command.strip().lstrip("/").partition(" ")
@@ -248,12 +251,16 @@ def main():
         return datetime.now(timezone.utc).isoformat()
 
     with Archive(args.db) as archive:
-        if args.serve and archive.db.execute("SELECT 1 FROM sqlite_master WHERE name='installation'").fetchone():
+        if args.serve:
+            if not archive.db.execute("SELECT 1 FROM sqlite_master WHERE name='installation'").fetchone():
+                parser.error("Нужна установка с настроенным получателем")
             state = archive.db.execute("SELECT fixture,saved,policy FROM installation").fetchone()
             if state["fixture"] or state["saved"] or not state["policy"]:
                 parser.error("Доставка из демонстрации, копии или непроверенной установки запрещена")
         transport = Telegram(os.environ.get("RADAR_BOT_TOKEN", "")) if args.serve else None
         bot = Bot(archive, args.project, args.user, transport, own_source=args.own_source, **settings)
+        if not bot.authorized(*bot.scope):
+            parser.error("Получатель не разрешён")
         if args.reconcile is not None:
             bot.reconcile(args.reconcile, received=args.outcome == "received")
         if not args.serve:

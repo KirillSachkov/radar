@@ -93,8 +93,9 @@ def confirm(archive, project, config):
     return source
 
 
-def excluded(archive, project):
-    held = {s: c for s, c in subscriptions(archive, project).items() if c["control"]}
+def excluded(archive, project, *, role=None):
+    held = {s: c for s, c in subscriptions(archive, project).items()
+            if c["control"] or role and role not in c["roles"]}
     handles = {handle for config in held.values() for handle in config["handles"]}
     return set(held) | _previews(archive, project, handles)
 

@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import time
 
-from . import Archive
+from . import Archive, channels
+from .search import Search
 from .archive import digest, encode, utc
 from .audience import Audience
 from .bot import Bot
@@ -16,7 +17,7 @@ from .horizon import selected
 from .editor import Editor, search_gateway
 from .editor_demo import fixture
 from .models import Models, Route
-from .monitor import configure, collect, emit, serve, timestamp
+from .monitor import configure, once, emit, serve, timestamp
 from .scheduler import Scheduler, iso
 
 
@@ -34,13 +35,16 @@ def profiles(folder, options):
 
 def policies(settings):
     return {"shared": settings["shared"], "projects": {
-        name: {k: options[k] for k in ("sources", "budget")}
+        name: {k: options.get(k) for k in ("sources", "budget", "recipient", "similarity", "vectors")}
         for name, options in settings["projects"].items()}}
 
 
 def apply(archive, settings, *, new):
     db = archive.db
     projects = settings["projects"]
+    recipients = [(name, p["recipient"]) for name, p in projects.items() if p.get("recipient") is not None]
+    if any(type(user) is not int or not 0 < user < 2**63 for _, user in recipients):
+        raise ValueError("Нужен числовой ID получателя")
     if new:
         db.execute("""CREATE TABLE installation(id TEXT PRIMARY KEY, fixture INTEGER, saved INTEGER,
                       policy TEXT, managed TEXT)""")
@@ -48,6 +52,7 @@ def apply(archive, settings, *, new):
         with db:
             db.execute("INSERT INTO installation VALUES(hex(randomblob(16)),?,0,NULL,'[]')",
                        (int(settings["fixture"]),))
+    db.executescript(Path(__file__).with_name("delivery.sql").read_text())
     previous = db.execute("SELECT managed FROM installation").fetchone()[0]
     managed = {(name, source) for name, p in projects.items() for source in p["sources"]}
     models = Models(archive)
@@ -61,11 +66,20 @@ def apply(archive, settings, *, new):
         models.allow(name, source, **projects[name]["sources"][source])
     models.budgets(settings["shared"], {name: p["budget"] for name, p in projects.items()})
     with db:
+        db.execute("DELETE FROM bot_recipients")
+        db.executemany("INSERT INTO bot_recipients VALUES (?,?)", recipients)
+        db.execute("""UPDATE bot_delivery SET status='revoked' WHERE status='pending' AND NOT EXISTS
+                      (SELECT 1 FROM bot_recipients r WHERE r.project=bot_delivery.project
+                       AND r.recipient=bot_delivery.recipient)""")
         db.execute("UPDATE installation SET policy=?,managed=?",
                    (digest(policies(settings)), encode(sorted(managed))))
 
 
-def edit(archive, name, models, config, at, recipient=None, web_search=None):
+def edit(archive, name, models, config, at, recipient=None, web_search=None, *, similarity=False, clock=None):
+    if similarity is True:
+        Search(models).index(name, at=at, exclude_sources=channels.excluded(archive, name), clock=clock)
+        if clock:
+            at = clock()
     editor = Editor(archive, models, config, web_search=web_search)
     bot = Bot(archive, name, recipient, None) if recipient is not None else None
     return editor.run(name, at=at, on_saved=bot.on_saved if bot else None)
@@ -74,17 +88,22 @@ def edit(archive, name, models, config, at, recipient=None, web_search=None):
 def publish_preview(archive, name, options, folder, offline, at):
     config = profiles(folder, options)
     search = None
+    vectors = []
     if offline:
         routes = [Route("https://demo.invalid/v1", "fixture", "fixture", 1, 1)]
     else:
-        routes = []
-        for route in options["routes"]:
-            values = dict(route)
-            routes.append(Route(key=os.environ[values.pop("key_env")], **values))
+        def route(settings):
+            values = dict(settings)
+            return Route(key=os.environ[values.pop("key_env")], **values)
+
+        routes = [route(r) for r in options["routes"]]
+        if options.get("similarity") is True:
+            vectors = [route(r) for r in options.get("vectors", [])]
         if web := config.get("web"):
             search = search_gateway(web, os.environ[web["key_env"]])
-    models = Models(archive, text=routes, transport=fixture if offline else None)
-    result = edit(archive, name, models, config, at, options.get("recipient"), search)
+    models = Models(archive, text=routes, vectors=vectors, transport=fixture if offline else None)
+    result = edit(archive, name, models, config, at, options.get("recipient"), search,
+                  similarity=options.get("similarity"), clock=None if offline else lambda: iso(time.time()))
     result["daily"] = daily(archive, name, options, config, at)
     return result
 
@@ -172,14 +191,7 @@ def execute(archive, args):
         consumers = [consumer(args.db, name, options, folder, offline)
                      for name, options in settings["projects"].items()]
         return serve(args.db, inputs, queue, consumers=consumers)
-    queue.targets = set(inputs)
-
-    def fetch(job):
-        queue.targets.remove((job.source, job.mode))
-        return collect(inputs, job, archive)
-
-    while queue.step(fetch):
-        pass
+    once(queue, inputs)
     return {name: publish_preview(archive, name, options, folder, offline, at)
             for name, options in settings["projects"].items()}
 

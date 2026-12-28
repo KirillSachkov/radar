@@ -62,6 +62,43 @@ class AudienceTests(unittest.TestCase):
         config["profiles"]["telegram"]["topic_dedup"] = False
         return Editor(self.archive, models, config)
 
+    def test_service_indexes_lexical_and_vector_references_before_decision_only(self):
+        from radar.models import Models, Route
+        from radar.search import Search
+        from radar.service import edit
+        from radar.editor_demo import fixture
+
+        editor = self.editor()
+        self.add([post(1, text="Проверка одинаковых материалов"), post(2, text="Поиск повторов")],
+                 roles=["reference"])
+        self.add([post(3, text="Не отправлять")], channel=2, control=True)
+        self.add([post(4, text="Поздняя индексация")], channel=3)
+        route = Route("https://vector.invalid/v1", "fixture", "demo", input_price=1, dimensions=2)
+        calls = []
+
+        def provider(route, body):
+            calls.append(body)
+            if route.dimensions:
+                return dict(data=[dict(embedding=[1, 0])], usage=dict(prompt_tokens=2, total_tokens=2))
+            return fixture(route, body)
+
+        models = Models(self.archive, text=editor.models.text, vectors=[route], transport=provider)
+        for source in ("demo:video", "telegram:1", "telegram:2"):
+            models.allow("pilot", source, providers=[route.url, models.text[0].url], index=True)
+        job, = edit(self.archive, "pilot", models, editor.config, AT, similarity=True)["assessments"]
+        self.assertNotIn("Не отправлять", str(calls))
+        models.allow("pilot", "telegram:3", providers=[route.url], index=True)
+        Search(models).index("pilot", at=LATER, mode="archive", exclude_sources={"telegram:2"})
+        count = len(calls)
+        args = "pilot", "user", job["assessment_id"]
+        examples = self.report.explain(*args)["examples"]
+        self.assertEqual(len(examples), 2)
+        self.assertTrue(any("вектор" in e["reason"].lower() for e in examples))
+        self.assertTrue(any("текст" in e["reason"].lower() for e in examples))
+        self.assertEqual(len(calls), count)
+        self.archive.revoke("pilot", "telegram:1")
+        self.assertFalse(self.report.explain(*args)["examples"])
+
     def test_examples_are_distinct_and_known_at_the_decision(self):
         editor = self.editor()
         item, = editor.run("pilot", at=AT)["assessments"]

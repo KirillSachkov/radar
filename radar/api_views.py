@@ -7,6 +7,7 @@ from .archive import utc
 from .channels import excluded
 from .comparison import contaminated
 from .events import moment
+from .scheduler import Scheduler
 
 
 def select(row, fields):
@@ -17,7 +18,7 @@ def decision(job, deliveries):
     # Exclude provider addresses, cache keys, internal prompts and tool traces.
     item = select(job, "assessment_id change_id event_id revision profile at cutoff mode status stage "
                        "reason urgent score source source_url version_id purpose tags summary fact cards "
-                       "artifacts incomplete tool_url cost merged_into limits change")
+                       "artifacts incomplete tool_url cost merged_into limits change horizon_groups")
     item["delivery"] = deliveries.get(job["assessment_id"])
     item["calls"] = [select(call, "stage status model cached tokens cost") for call in job["calls"]]
     return item
@@ -140,6 +141,12 @@ class View:
 
 
 def health(archive, project, sources, start, at):
+    targets = defaultdict(list)
+    if archive.db.execute("SELECT 1 FROM sqlite_master WHERE name='collection_states'").fetchone():
+        for target in Scheduler(archive).health(project, as_of=moment(at).timestamp()):
+            last = target["last_attempt"]
+            if start is None or last and moment(last) >= start:
+                targets[target["source"]].append(target)
     attempts = defaultdict(list)
     for run in archive.reports(project):
         stamp = moment(run["observed_at"])
@@ -164,8 +171,10 @@ def health(archive, project, sources, start, at):
             edge = max(edge, right)
         if edge and edge < moment(at):
             unknown.append([utc(edge.isoformat()), at])
+        failed = any(t["stopped"] or t["paused"] or t["warning"] or t["status"] not in ("empty", "success")
+                     for t in targets[source])
         result.append(dict(source=source, last_success=last, lag_seconds=lag, attempts=rows, unknown=unknown,
-                           incomplete=not rows or bool(unknown) or len(good) < len(rows)
+                           targets=targets[source], incomplete=failed or not rows or bool(unknown) or len(good) < len(rows)
                            or any(r["rejected"] or r.get("limitation") for r in rows)))
     return result
 

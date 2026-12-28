@@ -30,6 +30,10 @@ def utc(value):
     return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def incompatible(packet):
+    return packet.get("schema") != 1 or type(packet["schema"]) is not int or packet.get("truncated")
+
+
 def valid_item(item):
     if not isinstance(item, dict):
         return False
@@ -148,7 +152,7 @@ class Archive:
         return [json.loads(row[0]) for row in rows]
 
     def ingest(self, packet, *, before_cursor=None):
-        if packet.get("schema") != 1 or type(packet["schema"]) is not int or packet.get("truncated"):
+        if incompatible(packet):
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 self.db.execute("INSERT OR IGNORE INTO quarantine VALUES (?,?,?)",
@@ -165,9 +169,11 @@ class Archive:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             existing = self.db.execute("""
-                SELECT digest, report FROM batches WHERE source=? AND mode=? AND run=?""", key).fetchone()
+                SELECT digest, report, adapter_revision FROM batches WHERE source=? AND mode=? AND run=?""", key).fetchone()
             if existing:
-                if existing["digest"] != checksum:
+                # A rollback may replay identical observations through a different adapter.
+                original = dict(packet, adapter_revision=existing["adapter_revision"])
+                if existing["digest"] != digest(original):
                     raise ValueError("Повторный запуск с другими данными")
                 return json.loads(existing["report"])
             batch = self.db.execute("""

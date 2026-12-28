@@ -23,6 +23,12 @@ class Assessments:
 
     def track(self, job):
         key = job["assessment_id"]
+        self.db.execute("""
+            UPDATE assessments SET status='superseded',
+                snapshot=json_set(snapshot,'$.status','superseded','$.reason','new_evidence')
+            WHERE project=? AND revision=? AND json_extract(snapshot,'$.change_id')=?
+                AND json_extract(snapshot,'$.mode')=? AND assessment_id<>? AND status='pending' AND at<=?
+            """, (job["project"], job["revision"], job["change_id"], job["mode"], key, job["at"].rstrip("Z")))
         old = self.db.execute("SELECT status,snapshot FROM assessments WHERE assessment_id=?", (key,)).fetchone()
         if old:
             if old["status"] != "pending":

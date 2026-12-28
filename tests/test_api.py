@@ -36,6 +36,35 @@ class ClientTests(unittest.TestCase):
         self.archive.ingest(dict(schema=1, mode="live", source=source, run=at, observed_at=at,
                                  adapter_revision="fixture:1", items=items, **options))
 
+    def test_source_health_reports_stopped_adapter_without_a_batch_at_cutoff(self):
+        from radar.events import moment
+        from radar.scheduler import Scheduler
+
+        self.archive.grant("news", "rss")
+        self.archive.grant("desk", "private")
+        now = FIRST
+        queue = Scheduler(self.archive, clock=lambda: moment(now).timestamp())
+
+        def fail(job):
+            raise OSError("secret")
+
+        for source in ("rss", "private"):
+            queue.schedule(source, attempts=1)
+            queue.step(fail)
+        args = dict(project="news", at=FIRST)
+        row, = self.api.call(self.reader, "source_health", args)["items"]
+        target, = row["targets"]
+        self.assertEqual((target["last_attempt"], target["status"], target["stopped"]),
+                         (FIRST, "adapter_error", True))
+        self.assertTrue(row["incomplete"])
+        self.assertNotIn("secret", str(row))
+        self.assertFalse(self.api.call(self.reader, "source_health", dict(args, at=START))["items"][0]["targets"])
+        now = AT
+        queue.retry("rss")
+        self.assertEqual(self.api.call(self.reader, "source_health", args)["items"], [row])
+        current, = self.api.call(self.reader, "source_health", dict(args, at=AT))["items"]
+        self.assertFalse(current["targets"][0]["stopped"])
+
     def test_project_and_time_checked_before_search(self):
         self.archive.grant("news", "rss")
         self.archive.grant("desk", "private")

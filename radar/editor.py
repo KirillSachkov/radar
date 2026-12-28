@@ -4,7 +4,7 @@ import re
 
 from .archive import digest, utc
 from .assessments import Assessments
-from .events import Events
+from .events import Events, group_trace
 from .channels import excluded
 from .horizon import call, job, selected
 
@@ -50,6 +50,7 @@ class Editor:
         if mode not in {"live", "archive"}:
             raise ValueError("Неверный режим")
         jobs = {}
+        self.originals = {}
         for change in self.events.pending(project, at=at, mode=mode, assessed=set()):
             primary = next(i for i in change["evidence"] if i["version_id"] == change["version_id"])
             routes = {p: gate(change, primary["source"], rules)
@@ -68,12 +69,20 @@ class Editor:
                 if not primary["source_url"]:
                     denial = ("evidence", "no_url")
                 if self.store.track(job):
-                    content, details = self.archive.db.execute("""
-                        SELECT content,details FROM observations o JOIN versions v ON v.id=o.version_id
-                        WHERE o.id=?""", (primary["observation_id"],)).fetchone()
+                    for item in change["evidence"]:
+                        oid = item["observation_id"]
+                        if oid in self.originals or not item["source_url"]:
+                            continue
+                        content, details = self.archive.db.execute("""
+                            SELECT content,details FROM observations o JOIN versions v ON v.id=o.version_id
+                            WHERE o.id=?""", (oid,)).fetchone()
+                        self.originals[oid] = {**json.loads(content), **json.loads(details),
+                                               "external_id": item["external_id"], "observation_id": oid,
+                                               "observed_at": item["observed_at"]}
                     if denial:
                         job.update(stage=denial[0], reason=denial[1], status="rejected")
-                    job["row"] = {**json.loads(content), **json.loads(details), "fact": primary["fact"]["summary"]}
+                    job["row"] = dict(self.originals.get(primary["observation_id"], {}),
+                                      fact=primary["fact"]["summary"])
                     jobs[key] = job
         return jobs
 
@@ -115,7 +124,7 @@ class Editor:
                 with db:
                     db.execute("BEGIN")
                     permitted = self.config["profiles"][profile].get("sources")
-                    held = excluded(self.archive, project)
+                    held = excluded(self.archive, project, role="news")
                     history = []
                     for ed in self.store.history(job):
                         versions = self.store.edition_versions(project, [ed["edition_id"]])
@@ -156,10 +165,22 @@ class Editor:
             return {"status": response["status"], "value": value}
 
         active = {k: v for k, v in jobs.items() if v["status"] == "pending"}
-        result = call("editor", broker=broker, config=self.config, jobs=active, at=at) if active else {}
+        copies = [dict(row, title=row["title"] or row["text"] or "", text=row["text"] or "")
+                  for row in self.originals.values()]
+        result = call("editor", broker=broker, config=self.config, jobs=active, at=at,
+                      observations=copies) if active else {}
+        grouped = result.get("groups", [])
+        if copies and not active:
+            grouped = call("groups", observations=copies)
+        trace = {}
+        versions = {e["observation_id"]: e["version_id"] for j in jobs.values() for e in j["change"]["evidence"]}
+        for group in group_trace(grouped, [j["change"] for j in jobs.values()]):
+            for change in group["change_ids"]:
+                trace.setdefault(change, []).append(group)
         editions = []
         for key, job in jobs.items():
             del job["row"]
+            job["horizon_groups"] = trace.get(job["change_id"], [])
             if key in active:
                 job.update(result["decisions"][key])
             if job.get("merged_into") and result["decisions"][job["merged_into"]]["status"] == "pending":
@@ -167,8 +188,20 @@ class Editor:
             if job["status"] != "selected":
                 job["urgent"] = False
         with db:
+            db.execute("BEGIN IMMEDIATE")
             saved = [job for job in jobs.values() if self.store.save(job)]
-            if result.get("assessment_ids") and len(saved) == len(jobs):
+            if len(saved) != len(jobs):
+                # Revocation or a concurrent decision invalidates the combined render.
+                # Roll back all terminal states so surviving inputs can be retried.
+                db.rollback()
+                saved = []
+            else:
+                for job in saved:
+                    related = {versions[i] for group in job["horizon_groups"] if group["decision"] == "split"
+                               for i in group["observation_ids"]}
+                    if related:
+                        self.store.depend(job, related)
+            if saved and result.get("assessment_ids"):
                 edition = dict(project=project, at=at, mode=mode, revision=self.revision,
                                edition_id=digest(result["assessment_ids"]),
                                **{k: result[k] for k in ("assessment_ids", "markdown", "overview")})

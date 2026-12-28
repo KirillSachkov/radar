@@ -28,6 +28,40 @@ class Operations(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
+    def test_apply_replaces_recipient_for_running_bot_and_revokes_backlog(self):
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        self.cli("once", *options, "--at", AT)
+        config = json.loads((ROOT / "examples/service.json").read_text())
+        config["projects"]["news"]["recipient"] = 102
+        config["monitor"] = str(ROOT / "examples/atlas-monitor.json")
+        for project in config["projects"].values():
+            project["editor"] = str(ROOT / "examples/editor.json")
+        path = self.root / "settings.json"
+        path.write_text(json.dumps(config))
+        sent = []
+
+        def command(bot):
+            bot.handle({"message": {"chat": {"type": "private", "id": bot.user_id},
+                                    "from": {"id": bot.user_id}, "text": "/archive"}}, at=AT)
+
+        with Archive(self.db) as archive:
+            old = Bot(archive, "news", 101, lambda *args: sent.append(args), slots=["12:10"])
+            self.cli("apply", "--config", path)
+            command(old)
+            old.tick(at=AT)
+            self.assertFalse(sent)
+            self.assertEqual(self.cli("status")["projects"]["news"]["delivery"], {"revoked": 1})
+            current = Bot(archive, "news", 102, lambda *args: sent.append(args))
+            command(current)
+            self.assertIn("Atlas", sent.pop()[1]["text"])
+            del config["projects"]["news"]["recipient"]
+            path.write_text(json.dumps(config))
+            self.assertNotEqual(self.run_cli("once", "--config", path, "--at", AT).returncode, 0)
+            self.cli("apply", "--config", path)
+            command(current)
+            self.assertFalse(sent)
+
     def test_one_collection_independent_editions_and_handoff(self):
         options = ["--config", "examples/service.json"]
         self.cli("init", *options)
@@ -40,7 +74,9 @@ class Operations(unittest.TestCase):
             self.assertEqual(len(archive.reports("news")), 1)
             self.assertEqual(archive.observations("news"), archive.observations("tools"))
             self.assertEqual(Bot(archive, "news", 101, None).status(at=AT)["delivery"], {"pending": 1})
-            self.assertEqual(Bot(archive, "tools", 101, None).status(at=AT)["delivery"], {})
+            with self.assertRaises(PermissionError):
+                Bot(archive, "tools", 101, None).status(at=AT)
+            self.assertEqual(self.cli("status")["projects"]["tools"]["delivery"], {})
 
     def test_daily_comparison_after_restart_and_diagnostics(self):
         options = ["--config", "examples/service.json"]
@@ -121,6 +157,12 @@ class Operations(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 API(archive).call(token, "search_events", {"project": "news"})
             bot = Bot(archive, "news", 101, None)
+            with self.assertRaises(PermissionError):
+                bot.pause(False)
+            with self.assertRaises(PermissionError):
+                bot.status(at=AT)
+            self.db = restored
+            self.cli("apply", *options)
             self.assertEqual(bot.status(at=AT)["delivery"], {"sent": 1})
             self.assertTrue(bot.status(at=AT)["paused"])
 

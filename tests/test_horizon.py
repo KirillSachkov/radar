@@ -23,6 +23,7 @@ class HorizonTests(unittest.TestCase):
             self.assertIn(PIN["commit"], report["adapter_revision"])
             rows = archive.observations("news")
             self.assertEqual([x["external_id"] for x in rows], ["a", "b"])
+            self.assertTrue(all(x["incomplete"] for x in rows))
             self.assertEqual(rows[1]["title"], "Окно обслуживания")
             self.assertEqual(rows[0]["published_at"], "2026-12-28T09:02:00Z")
             self.assertEqual(rows[1]["observed_at"], "2026-12-28T09:10:00Z")

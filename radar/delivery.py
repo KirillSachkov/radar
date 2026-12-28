@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import encode
 from .assessments import Assessments
+from .comparison import contaminated
 from .channels import excluded
 from .events import Events, moment
 
@@ -52,7 +53,7 @@ class Delivery:
         self.user_id = user_id
         self.scope = (project, user_id)
         self.transport = transport
-        self.authorized = authorized or (lambda project, user: True)
+        self.extra_check = authorized
         self.store = Assessments(archive)
         self.events = Events(archive)
         self.db = archive.db
@@ -63,16 +64,30 @@ class Delivery:
             if settings:
                 self.configure(**settings)
 
+    def authorized(self, project, user):
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='installation'").fetchone():
+            if not self.db.execute("""
+                SELECT 1 FROM installation,bot_recipients WHERE saved=0 AND policy IS NOT NULL
+                AND project=? AND recipient=?""", (project, user)).fetchone():
+                return False
+        return self.extra_check is None or self.extra_check(project, user)
+
+    def require_access(self):
+        if not self.authorized(*self.scope):
+            raise PermissionError("Получатель не разрешён")
+
     def _settings(self):
         return self.db.execute("SELECT * FROM bot_settings WHERE project=? AND recipient=?", self.scope).fetchone()
 
     def configure(self, **settings):
+        self.require_access()
         with self.db:
             config = validate({**json.loads(self._settings()["settings"]), **settings})
             self.db.execute("UPDATE bot_settings SET settings=? WHERE project=? AND recipient=?",
                             (encode(config), *self.scope))
 
     def pause(self, paused):
+        self.require_access()
         with self.db:
             self.db.execute("UPDATE bot_settings SET paused=? WHERE project=? AND recipient=?",
                             (paused, *self.scope))
@@ -85,6 +100,7 @@ class Delivery:
             return
         if not self.db.in_transaction:
             raise RuntimeError("Нужна транзакция редактора")
+        self.require_access()
         state = "paused" if self._settings()["paused"] else "pending"
         for item in selected:
             if item["status"] != "selected" or item["project"] != self.project or item["mode"] != "live":
@@ -99,12 +115,7 @@ class Delivery:
                 self.db.execute("INSERT OR IGNORE INTO bot_cards VALUES (?,?)", (row[0], item["assessment_id"]))
 
     def hidden(self):
-        held = excluded(self.archive, self.project)
-        if not held:
-            return set()
-        return {key for key, source in self.db.execute(
-            "SELECT assessment_id,source FROM assessment_inputs WHERE project=?", (self.project,))
-                if source in held}
+        return contaminated(self.archive, self.project)
 
     def _cards(self, key):
         hidden = self.hidden()
@@ -113,6 +124,7 @@ class Delivery:
             WHERE delivery=? AND project=? ORDER BY bot_cards.rowid""", (key, self.project)) if row[1] not in hidden]
 
     def status(self, *, at):
+        self.require_access()
         row = self._settings()
         settings = json.loads(row["settings"])
         now = moment(at).astimezone(ZoneInfo(settings["timezone"]))
@@ -175,6 +187,7 @@ class Delivery:
                 return cards
 
     def reconcile(self, delivery, *, received):
+        self.require_access()
         if type(received) is not bool:
             raise ValueError("Укажите подтверждённый результат")
         with self.db:
@@ -186,6 +199,8 @@ class Delivery:
                 raise ValueError("Нет такой отправки для сверки")
 
     def tick(self, *, at):
+        if not self.authorized(*self.scope):
+            return
         # A dead worker may have submitted the request. Never requeue on lease expiry.
         with self.db:
             self.db.execute("""
@@ -204,7 +219,9 @@ class Delivery:
             (*self.scope, now.timestamp(), due)).fetchall()
         if not rows:
             return
-        changes = {c["change_id"]: c for c in self.events.timeline(self.project, at=at)["changes"]}
+        held = excluded(self.archive, self.project, role="news")
+        changes = {c["change_id"]: c for c in self.events.timeline(
+            self.project, at=at, exclude_sources=held)["changes"]}
         for row in rows:
             if not self.authorized(*self.scope):
                 return
@@ -212,7 +229,9 @@ class Delivery:
             if cards:
                 message_id = None
                 try:
-                    response = self.transport("sendMessage", self.message(cards, urgent=row["urgent"]))
+                    payload = self.message(cards, urgent=row["urgent"])
+                    self.require_access()
+                    response = self.transport("sendMessage", payload)
                     message_id = response.get("message_id") if isinstance(response, dict) else None
                     status = "sent" if type(message_id) is int else "unknown"
                 except PermissionError:

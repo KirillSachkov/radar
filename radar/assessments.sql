@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS assessments (
     at TEXT NOT NULL, status TEXT NOT NULL, snapshot TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS assessments_by_project ON assessments(project,at);
+CREATE INDEX IF NOT EXISTS pending_changes ON assessments(project,revision,json_extract(snapshot,'$.change_id'))
+    WHERE status='pending';
 CREATE TABLE IF NOT EXISTS assessment_inputs (
     assessment_id TEXT REFERENCES assessments ON DELETE CASCADE,
     project TEXT NOT NULL, source TEXT NOT NULL,

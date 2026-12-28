@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS search_docs (
     id INTEGER PRIMARY KEY,
     project TEXT NOT NULL, source TEXT NOT NULL,
     version INTEGER NOT NULL REFERENCES versions ON DELETE CASCADE,
-    published TEXT, UNIQUE(project,version),
+    published TEXT, ready_at TEXT, UNIQUE(project,version),
     FOREIGN KEY(project,source) REFERENCES model_policy ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS docs_by_source ON search_docs(project,source);
@@ -16,7 +16,7 @@ END;
 CREATE TABLE IF NOT EXISTS search_links (
     doc INTEGER NOT NULL REFERENCES search_docs ON DELETE CASCADE,
     space TEXT NOT NULL, key TEXT NOT NULL REFERENCES model_cache ON DELETE CASCADE,
-    PRIMARY KEY(doc,space)
+    ready_at TEXT, PRIMARY KEY(doc,space)
 );
 CREATE INDEX IF NOT EXISTS links_by_key ON search_links(key);
 CREATE TABLE IF NOT EXISTS search_bands (

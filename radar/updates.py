@@ -54,7 +54,7 @@ def compare(base, candidate, before, after):
         if not all(record.get("next_modes", {}).values()):
             blocked.add("next_modes")
     return dict(base=base, candidate=candidate, blocked=sorted(blocked), diff=diff,
-                baseline=before, next_modes=after.get("next_modes", {}),
+                baseline=before, candidate_result=after, next_modes=after.get("next_modes", {}),
                 changes=f"{UPSTREAM}/compare/{base['commit']}...{candidate['commit']}")
 
 
@@ -108,8 +108,11 @@ def activate(report):
     from .horizon import PIN
 
     def change(state):
-        if (report["blocked"] or report["candidate"] != PIN or report["base"] != state["active"]
-                or report["diff"] or compare(state["active"], PIN, report["baseline"], report["baseline"])["blocked"]):
+        before, after = report.get("baseline"), report.get("candidate_result")
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            raise ValueError("Нужны результаты обеих сборок")
+        expected = compare(state["active"], PIN, before, after)
+        if expected["blocked"] or expected["diff"] or any(report.get(k) != v for k, v in expected.items()):
             raise ValueError("Нет успешного сравнения для этой пары сборок")
         return {"active": PIN, "previous": state["active"]}
 

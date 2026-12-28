@@ -7,7 +7,7 @@ import re
 import time
 from uuid import uuid4
 
-from .archive import LIMITATIONS
+from .archive import LIMITATIONS, incompatible
 
 
 def iso(seconds):
@@ -60,6 +60,18 @@ class Scheduler:
                 status TEXT DEFAULT 'pending', stopped INTEGER DEFAULT 0, PRIMARY KEY(source,mode)
             )""")
 
+        self.db.execute("""
+            CREATE TABLE IF NOT EXISTS collection_states(
+                source TEXT, mode TEXT, stamp INTEGER, state TEXT NOT NULL,
+                PRIMARY KEY(source,mode,stamp)
+            )""")
+
+    def _record(self, source, mode):
+        row = self.db.execute("SELECT * FROM collection_jobs WHERE source=? AND mode=?",
+                              (source, mode)).fetchone()
+        self.db.execute("INSERT OR REPLACE INTO collection_states VALUES (?,?,?,?)",
+                        (source, mode, int(self.clock()), json.dumps(dict(row))))
+
     def schedule(self, source, *, interval=600, overlap=0, attempts=3,
                  mode="live", start=None, until=None):
         now = int(self.clock())
@@ -86,23 +98,34 @@ class Scheduler:
             if not changed.rowcount:
                 raise ValueError("Можно только продлить существующую дозагрузку")
 
+            self._record(source, mode)
+
     def pause(self, source, mode="live"):
         with self.db:
-            return self.db.execute("""
+            changed = self.db.execute("""
                 UPDATE collection_jobs SET paused=1 WHERE source=? AND mode=?""",
                 (source, mode)).rowcount
+            if changed:
+                self._record(source, mode)
+            return changed
 
     def resume(self, source, mode="live"):
         with self.db:
-            return self.db.execute("""
+            changed = self.db.execute("""
                 UPDATE collection_jobs SET paused=0 WHERE source=? AND mode=?""",
                 (source, mode)).rowcount
+            if changed:
+                self._record(source, mode)
+            return changed
 
     def retry(self, source, mode="live"):
         with self.db:
-            return self.db.execute("""
+            changed = self.db.execute("""
                 UPDATE collection_jobs SET stopped=0,attempt=0
                 WHERE source=? AND mode=? AND stopped=1""", (source, mode)).rowcount
+            if changed:
+                self._record(source, mode)
+            return changed
 
     def claim(self, *, lease=180, mode=None):
         now = int(self.clock())
@@ -132,6 +155,7 @@ class Scheduler:
                 UPDATE collection_jobs SET last_attempt=?, active=?, lease_until=?,
                     attempt=attempt+(active IS NULL)
                 WHERE source=? AND mode=?""", (now, run, now + lease, source, mode))
+            self._record(source, mode)
             start = row["last_end"]
             if mode == "archive":
                 boundary = row["first_start"] if start is None else start
@@ -152,6 +176,7 @@ class Scheduler:
                 UPDATE collection_jobs SET active=NULL, lease_until=NULL, status=?, retry_at=?, last_run=?,
                     limitation=?, stopped=attempt>=attempts WHERE active=? AND lease_until>?""",
                 (status, retry, job.run, limitation, job.run, int(self.clock())))
+            self._record(job.source, job.mode)
         return {"source": job.source, "mode": job.mode, "status": status}
 
     def complete(self, job, packet):
@@ -159,6 +184,9 @@ class Scheduler:
                 SELECT 1 FROM collection_jobs WHERE source=? AND mode=? AND active=? AND lease_until>?
                 """, (job.source, job.mode, job.run, int(self.clock()))).fetchone():
             return {"status": "lease_lost"}
+        if incompatible(packet) and packet.get("source", job.source) == job.source:
+            report = self.archive.ingest(dict(packet, source=job.source))
+            return self._fail(job, report["status"], limitation=report["reason"])
         if (any(packet.get(k) != getattr(job, k) for k in ("source", "mode", "run"))
                 or "next_cursor" not in packet):
             return self._fail(job, "invalid_packet")
@@ -184,6 +212,7 @@ class Scheduler:
                 (start, end, job.run, int(self.clock()), end, end, end, status, job.run, int(self.clock())))
             if not result.rowcount:
                 raise LeaseLost
+            self._record(job.source, job.mode)
 
         try:
             report = self.archive.ingest(
@@ -210,15 +239,27 @@ class Scheduler:
             except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
                 return self._fail(job, "invalid_packet")
 
-    def health(self, project=None):
+    def health(self, project=None, *, as_of=None):
+        if as_of is not None:
+            rows = self.db.execute("""
+                SELECT c.state,b.report FROM collection_states c LEFT JOIN batches b
+                ON b.source=c.source AND b.mode=c.mode AND b.run=json_extract(c.state,'$.last_run')
+                JOIN grants g ON g.source=c.source AND g.project=?
+                WHERE c.stamp=(SELECT max(stamp) FROM collection_states h
+                                WHERE h.source=c.source AND h.mode=c.mode AND h.stamp<=?)
+                ORDER BY c.source,c.mode""", (project, as_of))
+            return self._health((dict(json.loads(state), report=report) for state, report in rows), int(as_of))
         rows = self.db.execute("""
             SELECT j.*, b.report FROM collection_jobs j LEFT JOIN batches b
             ON b.source=j.source AND b.mode=j.mode AND b.run=j.last_run
             WHERE ? IS NULL OR EXISTS (
                 SELECT 1 FROM grants g WHERE g.project=? AND g.source=j.source
             ) ORDER BY j.source, j.mode""", (project, project))
+        return self._health(rows, int(self.clock()))
+
+    @staticmethod
+    def _health(rows, now):
         result = []
-        now = int(self.clock())
         for row in rows:
             report = json.loads(row["report"] or "{}")
             finished = row["mode"] == "archive" and row["last_end"] == row["until"]

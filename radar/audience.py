@@ -9,6 +9,8 @@ from .archive import utc
 from .assessments import Assessments
 from .events import Events, moment
 from .feedback import Feedback
+from .models import Models
+from .search import Search
 from .comparison import compare, contaminated
 
 
@@ -65,6 +67,7 @@ class Audience:
         self.store = Assessments(archive)
         self.events = Events(archive)
         self.feedback = Feedback(archive)
+        self.search = Search(Models(archive))
 
     def _history(self, project, at):
         for source in sorted(channels.selected(self.archive, project, "reference")):
@@ -169,6 +172,12 @@ class Audience:
         tags = {t.casefold().lstrip("#") for t in job.get("tags", [])}
         tags.add(job["change"]["subject"])
         tags.discard("")
+        references = channels.selected(self.archive, project, "reference")
+        blocked = {r[0] for r in self.archive.db.execute("SELECT source FROM grants WHERE project=?", (project,))
+                   if r[0] not in references and r[0] != job["source"]}
+        hits = self.search.similar(project, job["version_id"], at=at, limit=100,
+                                   exclude_sources=blocked) if references else []
+        similar = {row["version_id"]: row for row in hits}
         posts = _distinct(self._history(project, at), same)
         cohorts = defaultdict(list)
         for post in posts:
@@ -182,7 +191,13 @@ class Audience:
             for p in cohort:
                 words = {p["topic"], *re.findall(r"\w+", p["text"].casefold())}
                 common = tags & words
-                if not common:
+                hit = similar.get(p["version_id"], {})
+                reasons = ["Общие слова – " + ", ".join(sorted(common))] if common else []
+                if hit.get("lexical"):
+                    reasons.append("Совпадение текста в индексе")
+                if "cosine" in hit:
+                    reasons.append(f'Векторное сходство – {hit["cosine"]:.2f}')
+                if not reasons:
                     continue
                 ratios = []
                 for metric, dist in distributions.items():
@@ -196,7 +211,7 @@ class Audience:
                     source = "own" if p["source"] == self.own_source else "references"
                     signals[source].append(relative)
                 examples.append(dict(p, group_size=len(cohort), distribution=distributions,
-                                     reason="Общие слова – " + ", ".join(sorted(common)),
+                                     reason=". ".join(reasons),
                                      performance=label, relative=relative))
         enough = any(len(s) >= 10 for s in signals.values())
         reason = "Отклик относительно медианы своей группы" if enough else "Недостаточно сопоставимых примеров"

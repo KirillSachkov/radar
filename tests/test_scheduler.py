@@ -27,6 +27,15 @@ class SchedulerTests(unittest.TestCase):
         self.addCleanup(archive.db.close)
         return archive
 
+    def test_new_schema_quarantined_before_cursor_validation(self):
+        self.archive.grant("news", "rss")
+        self.scheduler.schedule("rss")
+        job = self.scheduler.claim()
+        opaque = dict(schema=2, source="rss", mode=job.mode, run=job.run, data=["new format"])
+        self.assertEqual(self.scheduler.complete(job, opaque)["status"], "quarantine")
+        self.assertEqual(self.archive.quarantine("news"), [opaque])
+        self.assertIsNone(self.archive.cursor("rss"))
+
     def test_independent_schedules_overlapping_last_success_with_access_control(self):
         self.archive.grant("news", "rss:a")
         self.scheduler.schedule("rss:a", interval=120, overlap=30)

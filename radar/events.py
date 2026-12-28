@@ -95,16 +95,20 @@ def trace_groups(rows, changes, skipped):
     for row in rows:
         if not row["source_url"]:
             skipped.append(dict(observation_id=row["observation_id"], reason="no_url"))
+    return group_trace(groups(originals) if originals else (), changes)
+
+
+def group_trace(grouped, changes):
     by_observation = defaultdict(list)
     for change in changes:
         for item in change["evidence"]:
             by_observation[item["observation_id"]].append(change["change_id"])
     result = []
-    for group in groups(originals) if originals else ():
+    for group in grouped:
         ids = group["observation_ids"]
         keys = list(dict.fromkeys(k for obs in ids for k in by_observation[obs]))
         result.append(dict(observation_ids=ids, change_ids=keys,
-                           decision="split" if len(keys) > 1 else "keep"))
+                           decision=group.get("reason") or ("split" if len(keys) > 1 else "keep")))
     return result
 
 
@@ -126,7 +130,8 @@ def candidates(changes):
 class Events(History):
     def pending(self, project, *, at, assessed, mode="live", exclude_sources=()):
         """Pass keys already evaluated under the same profile, instructions and policy."""
-        report = self.timeline(project, at=at, exclude_sources=exclude_sources)
+        held = excluded(self.archive, project, role="news").union(exclude_sources)
+        report = self.timeline(project, at=at, exclude_sources=held)
         return [c for c in report["changes"] if c["mode"] == mode and "superseded_by" not in c
                 and not c.get("ambiguous") and c["assessment_key"] not in assessed]
 

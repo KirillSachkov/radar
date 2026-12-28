@@ -35,34 +35,53 @@ def check(pin):
         return sandbox(folder, pin)
 
 
+def releases(tags, known, read=urlopen):
+    """Walk published releases back to the pin, then qualify oldest first."""
+    page, names = 1, []
+    while PIN["tag"] not in names:
+        url = f"https://api.github.com/repos/Thysrael/Horizon/releases?per_page=100&page={page}"
+        with read(url, timeout=30) as reply:
+            rows = json.load(reply)
+        if not rows:
+            raise ValueError("Закреплённый релиз не найден")
+        names.extend(row["tag_name"] for row in rows if not row.get("draft") and not row.get("prerelease"))
+        page += 1
+    discover(PIN, PIN["tag"], tags, known)
+    candidates = []
+    for name in reversed(names[:names.index(PIN["tag"])]):
+        candidate = discover(PIN, name, tags, [*known, *candidates])
+        if candidate:
+            candidates.append(candidate)
+    return candidates
+
+
 def scan(folder, history, preview):
     tags, main = refs()
     if preview:
-        candidate = dict(PIN, commit=PREVIEW)
+        candidates = [dict(PIN, commit=PREVIEW)]
     else:
-        with urlopen("https://api.github.com/repos/Thysrael/Horizon/releases/latest", timeout=30) as reply:
-            tag = json.load(reply)["tag_name"]
         known = [json.loads(p.read_text())["candidate"] for p in folder.glob("*.json")]
         if history:
             for name in history.read_text().splitlines():
                 if match := re.fullmatch(BRANCH, name):
                     known.append(dict(tag=match[1], commit=match[2]))
-        candidate = discover(PIN, tag, tags, known)
-        if candidate is None:
-            print("Предложение уже есть или релиз совпадает с текущей сборкой.")
+        candidates = releases(tags, known)
+        if not candidates:
+            print("Новых релизов нет.")
             return
     base, before = check(PIN)
-    pin, after = check(candidate)
-    report = compare(base, pin, before, after)
-    report["main_observed"] = main
-    if preview:
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "main-preview.txt").write_text(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        # Check again after building. Never propose a tag that moved during a run.
-        discover(PIN, pin["tag"], refs()[0], [pin])
-        propose(folder, report)
-    print(json.dumps(dict(commit=pin["commit"], blocked=report["blocked"], next_modes=report["next_modes"])))
+    for candidate in candidates:
+        pin, after = check(candidate)
+        report = compare(base, pin, before, after)
+        report["main_observed"] = main
+        if preview:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "main-preview.txt").write_text(json.dumps(report, ensure_ascii=False, indent=2))
+        else:
+            # Check again after building. Never propose a tag that moved during a run.
+            discover(PIN, pin["tag"], refs()[0], [pin])
+            propose(folder, report)
+        print(json.dumps(dict(commit=pin["commit"], blocked=report["blocked"], next_modes=report["next_modes"])))
 
 
 def publish(path):

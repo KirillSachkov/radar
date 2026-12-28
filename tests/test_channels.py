@@ -26,6 +26,25 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(rows[1]["matches"], [])
         self.assertTrue(all(row["warning"] and not row["handle"] for row in rows[3:6]))
 
+    def test_reference_only_and_preview_are_archived_without_news_assessments(self):
+        from radar.events import Events
+
+        with Archive(":memory:") as archive:
+            cfg = dict(id=45, evidence="t.me/radar_demo/42", roles=["reference"],
+                       reason="Примеры", public=True, collect=True, store=True, read=True, control=False)
+            source = channels.confirm(archive, "a", cfg)
+            at = "2026-12-28T10:00:00Z"
+            for name in (source, "telegram:preview:radar_demo:42"):
+                archive.grant("a", name)
+                archive.ingest(dict(schema=1, mode="live", source=name, run="one", observed_at=at,
+                                    adapter_revision="demo", items=[dict(external_id="42", text="Atlas outage")]))
+            events = Events(archive)
+            self.assertEqual(len(archive.observations("a")), 2)
+            self.assertEqual(channels.selected(archive, "a", "reference"), {source})
+            self.assertFalse(events.pending("a", at=at, assessed=set()))
+            channels.confirm(archive, "a", dict(cfg, roles=["reference", "news"]))
+            self.assertEqual(len(events.pending("a", at=at, assessed=set())), 1)
+
     def test_explicit_permission_and_holdout_are_project_scoped_and_revocable(self):
         with Archive(":memory:") as archive:
             config = dict(id=45, evidence="t.me/radar_demo/42", roles=["news", "reference"],
