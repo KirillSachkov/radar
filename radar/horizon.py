@@ -3,7 +3,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
+import time
 import tempfile
 
 from .archive import utc
@@ -26,13 +28,45 @@ def verify_build():
     return build
 
 
-def call(operation, **fields):
+def _exchange(command, request, broker, **kwargs):
+    """Keep sockets, keys and budget reservations in the parent, never in Horizon."""
+    deadline = time.monotonic() + 120
+    parent, child = socket.socketpair()
+    with parent, child, tempfile.TemporaryFile(mode="w+") as output:
+        request["fields"]["channel"] = child.fileno()
+        with subprocess.Popen(command, pass_fds=(child.fileno(),), stdin=subprocess.PIPE,
+                              stdout=output, stderr=subprocess.DEVNULL, **kwargs) as process:
+            child.close()
+            try:
+                process.stdin.write(json.dumps(request))
+                process.stdin.close()
+                with parent.makefile("rb") as stream:
+                    while True:
+                        parent.settimeout(max(0.001, deadline - time.monotonic()))
+                        line = stream.readline(1024 * 1024)
+                        if not line:
+                            break
+                        reply = broker(json.loads(line))
+                        parent.sendall((json.dumps(reply) + "\n").encode())
+                process.wait(timeout=max(0.001, deadline - time.monotonic()))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            output.seek(0)
+            return subprocess.CompletedProcess(command, process.returncode, output.read())
+
+
+def call(operation, *, broker=None, **fields):
     build = verify_build()
     request = {"schema": 1, "operation": operation, "fields": fields}
     with tempfile.TemporaryDirectory() as folder:
-        result = subprocess.run(
-            [str(PYTHON), "-I", "-B", str(WORKER)], cwd=folder, env={"HOME": folder},
-            input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=120)
+        command = [str(PYTHON), "-I", "-B", str(WORKER)]
+        kwargs = dict(cwd=folder, env={"HOME": folder}, encoding="utf-8")
+        if broker is None:
+            result = subprocess.run(command, input=json.dumps(request), capture_output=True,
+                                    timeout=120, **kwargs)
+        else:
+            result = _exchange(command, request, broker, **kwargs)
     if result.returncode:
         # Upstream exceptions and diagnostics can include private content.
         raise RuntimeError("Ошибка изолированного процесса Horizon")

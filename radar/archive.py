@@ -6,6 +6,15 @@ import sqlite3
 from pathlib import Path
 
 
+LIMITATIONS = {
+    "allow_collect", "allow_store", "allow_network", "allow_hosts", "unsafe_url",
+    "host_denied", "encoding", "request_limit", "timeout", "fixture_mismatch",
+    "allow_processor", "budget", "denied", "unpriced", "unknown", "invalid_source",
+    "missing_openbb", "missing_session", "missing_key", "requires_apify", "retired_ossinsight",
+    "network", "size_limit", "one_target_required", "unknown_schema", "truncated",
+} | {f"http_{code}" for code in range(400, 600)}
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -164,6 +173,10 @@ class Archive:
                 VALUES (?,?,?,?,?,?)""", (*key, packet["observed_at"], packet["adapter_revision"], checksum))
             report = {k: packet.get(k) for k in ("source", "mode", "run", "start", "end",
                                                   "observed_at", "adapter_revision", "next_cursor", "http_status")}
+            if packet.get("limitation") in LIMITATIONS:
+                report["limitation"] = packet["limitation"]
+            if packet.get("access") in ("fixture", "network"):
+                report["access"] = packet["access"]
             reasons = dict(packet.get("reasons", {}))
             rejected = sum(reasons.values())
             report.update(received=len(packet["items"]) + rejected, accepted=0, unchanged=0,
