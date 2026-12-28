@@ -40,3 +40,9 @@ CREATE TABLE IF NOT EXISTS model_slots (
     id INTEGER PRIMARY KEY, provider TEXT NOT NULL, expires REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS active_slots ON model_slots(provider,expires);
+
+CREATE TABLE IF NOT EXISTS model_profile_calls (
+    id INTEGER PRIMARY KEY REFERENCES model_calls,
+    project TEXT NOT NULL, profile TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS profile_spending ON model_profile_calls(project,profile);

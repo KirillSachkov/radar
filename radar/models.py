@@ -184,20 +184,23 @@ class Models:
         return rows
 
     def complete(self, project, version_ids, *, instruction, stage, at, profile="", mode="live",
-                 context=""):
+                 context="", user_prompt=None, temperature=None, budget=None):
         versions = list(dict.fromkeys(version_ids))
         rows = self._inputs(project, versions, at)
         if not rows:
             return {"status": "denied"}
+        if user_prompt is None:
+            user_prompt = encode([document(r["content"]) for r in rows])
         messages = [{"role": "system", "content": instruction},
-                    {"role": "user", "content": encode([document(r["content"]) for r in rows])}]
+                    {"role": "user", "content": user_prompt}]
         request = digest([project, messages, stage, versions, at, profile, context])
         def payload(route):
             body = {"model": route.model, "messages": messages, "max_tokens": route.max_tokens}
-            if route.temperature is not None:
-                body["temperature"] = route.temperature
+            setting = temperature if temperature is not None else route.temperature
+            if setting is not None:
+                body["temperature"] = setting
             return body
-        return self._run(project, rows, at, stage, mode, request, self.text, payload)
+        return self._run(project, rows, at, stage, mode, request, self.text, payload, profile, budget)
 
     def embed(self, project, version_id, *, at, mode="live"):
         rows = self._inputs(project, [version_id], at)
@@ -210,7 +213,7 @@ class Models:
         return self._run(project, rows, at, "embedding", mode, request, self.vectors,
                          lambda route: vector_body(route, text))
 
-    def _run(self, project, rows, at, stage, mode, request, routes, payload):
+    def _run(self, project, rows, at, stage, mode, request, routes, payload, profile="", budget=None):
         last = {"status": "denied" if routes else "disabled"}
         allowed = []
         for route in routes:
@@ -235,7 +238,8 @@ class Models:
                     self.db.executemany("INSERT OR IGNORE INTO model_inputs VALUES (?,?,?,?)",
                                         [(key, project, r["source"], r["id"]) for r in rows])
                     return self._result(route, key, json.loads(hit[0]), True)
-                ticket = self._reserve(project, route.url, stage, mode, route.ceiling(body), request, route)
+                ticket = self._reserve(project, route.url, stage, mode, route.ceiling(body), request,
+                                       route, profile, budget)
                 if ticket["status"] == "unknown":
                     return ticket
                 if ticket["status"] != "reserved":
@@ -280,7 +284,7 @@ class Models:
                 if not self.db.execute("UPDATE model_cache SET value=? WHERE key=?",
                                        (encode(value), key)).rowcount:
                     return {"status": "denied"}
-                return self._result(route, key, value, False)
+                return dict(self._result(route, key, value, False), cost=cost, tokens=tokens)
             self.db.execute("DELETE FROM model_cache WHERE key=?", (key,))
             if cost is None:
                 return {"status": "unknown", "id": call_id}
@@ -320,7 +324,7 @@ class Models:
                 return {"status": "denied"}
             return self._reserve(project, provider, stage, mode, amount, digest([source, stage, request_id]))
 
-    def _reserve(self, project, provider, stage, mode, amount, request, route=None):
+    def _reserve(self, project, provider, stage, mode, amount, request, route=None, profile="", budget=None):
         pending = self.db.execute("""
             SELECT id FROM model_calls WHERE project=? AND request=? AND cost IS NULL""",
             (project, request)).fetchone()
@@ -336,6 +340,13 @@ class Models:
                     self.db.execute("SELECT count(*) FROM model_slots WHERE provider=?",
                                     (provider,)).fetchone()[0] >= route.parallelism):
                 return {"status": "retry"}
+        if budget is not None:
+            spent = self.db.execute("""
+                SELECT coalesce(sum(coalesce(c.cost,c.amount)),0)
+                FROM model_profile_calls p JOIN model_calls c USING(id)
+                WHERE p.project=? AND p.profile=?""", (project, profile)).fetchone()[0]
+            if type(budget) is not int or budget-spent < amount:
+                return {"status": "budget"}
         scopes = ("shared", "project:"+project)
         count = self.db.execute("""
             SELECT count(*) FROM model_limits WHERE scope IN (?,?) AND ceiling-used>=?""",
@@ -346,6 +357,8 @@ class Models:
         call = self.db.execute("""
             INSERT INTO model_calls(project, provider, stage, mode, amount, request)
             VALUES (?,?,?,?,?,?)""", (project, provider, stage, mode, amount, request))
+        if profile:
+            self.db.execute("INSERT INTO model_profile_calls VALUES (?,?,?)", (call.lastrowid, project, profile))
         if route:
             self.db.execute("INSERT INTO model_slots VALUES (?,?,?)",
                             (call.lastrowid, provider, now+route.timeout))
@@ -366,3 +379,33 @@ class Models:
         self.db.execute("UPDATE model_calls SET tokens=?,cost=? WHERE id=?", (tokens, cost, call_id))
         self.db.execute("UPDATE model_limits SET used=used+? WHERE scope IN ('shared',?)",
                         (cost-call["amount"], "project:"+call["project"]))
+
+    def search_web(self, project, versions, *, provider, price, query, at, mode, search, profile="", budget=None):
+        """One fixed-price call to a configured search gateway, including derived inputs."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            rows = self._inputs(project, versions, at)
+            if not rows or any(provider not in json.loads(row["providers"]) for row in rows):
+                return {"status": "denied"}
+            key = digest([project, versions, provider, "web_search", query, at])
+            hit = self.db.execute("SELECT value FROM model_cache WHERE key=?", (key,)).fetchone()
+            if hit and hit[0]:
+                return {"status": "ok", "cached": True, "value": json.loads(hit[0])}
+            ticket = self._reserve(project, provider, "web_search", mode, price, key, profile=profile, budget=budget)
+            if ticket["status"] != "reserved":
+                return ticket
+            self.db.execute("INSERT OR REPLACE INTO model_cache VALUES (?,NULL)", (key,))
+            self.db.executemany("INSERT INTO model_inputs VALUES (?,?,?,?)",
+                                [(key, project, r["source"], r["id"]) for r in rows])
+        try:
+            values = search(query)
+            results = [dict(title=str(v["title"])[:300], url=v["url"], text=str(v["text"])[:1200])
+                       for v in values[:3] if urlsplit(v["url"]).scheme in ("https", "http")]
+        except (OSError, HTTPException, TypeError, KeyError, ValueError):
+            return {"status": "unknown", "id": ticket["id"]}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._settle(ticket["id"], price, 0)
+            if not self.db.execute("UPDATE model_cache SET value=? WHERE key=?", (encode(results), key)).rowcount:
+                return {"status": "denied"}
+        return {"status": "ok", "value": results, "cost": price}
