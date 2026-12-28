@@ -276,6 +276,54 @@ class ClientTests(unittest.TestCase):
         subprocess.check_call(cmd + ["revoke", "desk", "client"])
         self.assertEqual(self.request(port, token, "search_events", args)[0], 403)
 
+    def mcp(self, port, *requests):
+        def rpc(index, method, **params):
+            data = dict(jsonrpc="2.0", method=method, params=params)
+            if index:
+                data["id"] = index
+            return json.dumps(data) + "\n"
+
+        messages = (rpc(1, "initialize", protocolVersion="2025-06-18", capabilities={},
+                        clientInfo={"name": "desk", "version": "1"}) + rpc(None, "notifications/initialized")
+                    + "".join(rpc(i, method, **params) for i, (method, params) in enumerate(requests, 2)))
+        env = dict(os.environ, RADAR_TOKEN=self.writer)
+        cmd = [sys.executable, "-m", "radar.mcp", "--port", str(port)]
+        return subprocess.check_output(cmd, env=env, input=messages, text=True, timeout=10)
+
+    def test_video_angle_is_excluded_before_bot_api_and_mcp(self):
+        from radar.bot import Bot
+        from radar.editor import Editor
+        from radar.editor_demo import fixture, prepare
+
+        models = prepare(self.archive, "news", FIRST)
+        config = json.loads(Path("examples/editor.json").read_text())
+        pitches = iter(["Сделайте видео про новый инструмент", "Стоит записать обзор для YouTube"])
+
+        def suggest(route, body):
+            data = fixture(route, body)
+            message = data["choices"][0]["message"]
+            answer = json.loads(message["content"])
+            for block in answer.get("blocks", []):
+                if block["id"] == "angle":
+                    block["content"] = next(pitches)
+            message["content"] = json.dumps(answer)
+            return data
+
+        models.transport = suggest
+        sent = []
+        bot = Bot(self.archive, "news", 101, lambda method, payload: sent.append(payload) or {"message_id": 1})
+        profiles = {name: config["profiles"]["telegram"] for name in ("telegram", "second")}
+        result = Editor(self.archive, models, {"profiles": profiles}).run("news", at=FIRST, on_saved=bot.on_saved)
+        self.assertEqual([a["reason"] for a in result["assessments"]], ["outside_scope"] * 2)
+        self.assertFalse(result["editions"])
+        self.assertFalse(bot.status(at=AT)["delivery"])
+        bot.tick(at="2026-03-01T07:00:00Z")
+        self.assertFalse(sent)
+        args = dict(project="news", at=AT)
+        self.assertFalse(self.api.call(self.reader, "list_ideas", args)["items"])
+        raw = self.mcp(self.server(), ("tools/call", dict(name="list_ideas", arguments=args)))
+        self.assertFalse(json.loads(raw.splitlines()[-1])["result"]["structuredContent"]["items"])
+
     def test_stdio_mcp_uses_http_credentials_for_every_call(self):
         item = self.evaluate()
         port = self.server()
@@ -283,23 +331,11 @@ class ClientTests(unittest.TestCase):
         mark = dict(project="news", action="save", key="1", assessment_id=item["assessment_id"])
         self.assertEqual(self.request(port, self.writer, "feedback", mark)[0], 200)
 
-        def rpc(index, method, **params):
-            data = dict(jsonrpc="2.0", method=method, params=params)
-            if index:
-                data["id"] = index
-            return json.dumps(data) + "\n"
-
-        def call(index, name, **options):
-            return rpc(index, "tools/call", name=name, arguments=options)
-
-        messages = (rpc(1, "initialize", protocolVersion="2025-06-18", capabilities={},
-                        clientInfo={"name": "desk", "version": "1"}) + rpc(None, "notifications/initialized")
-                    + rpc(2, "tools/list") + call(3, "list_ideas", **args)
-                    + call(4, "feedback", **mark) + call(5, "feedback", **dict(mark, key="2", undo=True))
-                    + call(6, "search_events", project="desk") + call(7, "research", project="news"))
-        env = dict(os.environ, RADAR_TOKEN=self.writer)
-        cmd = [sys.executable, "-m", "radar.mcp", "--port", str(port)]
-        raw = subprocess.check_output(cmd, env=env, input=messages, text=True, timeout=10)
+        raw = self.mcp(port, ("tools/list", {}), ("tools/call", dict(name="list_ideas", arguments=args)),
+                       ("tools/call", dict(name="feedback", arguments=mark)),
+                       ("tools/call", dict(name="feedback", arguments=dict(mark, key="2", undo=True))),
+                       ("tools/call", dict(name="search_events", arguments=dict(project="desk"))),
+                       ("tools/call", dict(name="research", arguments=dict(project="news"))))
         init, catalog, ideas, repeat, undo, denied, unknown = map(json.loads, raw.splitlines())
         self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({tool["name"] for tool in catalog["result"]["tools"]}, {

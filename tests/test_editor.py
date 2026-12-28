@@ -499,6 +499,93 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(result["assessments"][0]["status"], "rejected")
         self.assertFalse(result["editions"])
 
+    def test_analysis_excludes_proposals_but_allows_video_sources_and_tools(self):
+        rejected = [
+            "Давайте сделаем короткое обучающее видео про Atlas",
+            "Идея для нового ролика о релизе",
+            "Снимите **обзор** инструмента для Ютуба",
+            "Сценарий видеоролика про обновление",
+            "Предлагаю снять короткий разбор на YouTube",
+            "Create a short tutorial video about Atlas",
+            "Worth recording a review for YouTube",
+            "Pitch for a YouTube Short",
+            "Video idea: what's new",
+            "Как насчёт короткого ролика о новых функциях?",
+            "Let's do a video about the release",
+            "How about a YouTube walkthrough?",
+            "Стоит посвятить этому отдельное видео",
+            "Смонтировать короткий видеоролик",
+        ]
+        allowed = [
+            "На YouTube вышел обзор нового инструмента",
+            "Atlas позволяет записать видео с экрана",
+            "YouTube added video editing tools",
+            "The tool lets users record a video",
+            "Напишите пост об обновлении YouTube",
+            "Тема поста – появление субтитров на YouTube",
+            "YouTube launched a new video recording tool",
+        ]
+        for n in range(1, len(rejected + allowed)):
+            self.ingest(f"Tool{n}")
+        summaries = iter(rejected + allowed)
+        default = self.api.reply
+
+        def analyze(system, user):
+            reply = default(system, user)
+            if "score" in reply:
+                return dict(reply, summary=next(summaries))
+            return reply
+
+        self.api.reply = analyze
+        result = self.run_editor({"tech-news": {"topic_dedup": False}})
+        jobs = result["assessments"]
+        self.assertEqual([j["reason"] for j in jobs[:len(rejected)]], ["outside_scope"] * len(rejected))
+        self.assertEqual([j["summary"] for j in jobs if j["status"] == "selected"], allowed)
+        for text in rejected:
+            self.assertNotIn(text, str(result))
+
+    def test_reanalysis_checks_scope_even_when_rejected_by_threshold(self):
+        self.ingest("Beam")
+        default = self.api.reply
+        pitch = "Предложение – записать разбор для YouTube"
+
+        def merge(system, user):
+            if "deduplication" in system:
+                return dict(duplicates=[[0, 1]])
+            if "Atlas" in user and "Beam" in user:
+                return dict(self.api.analysis, score=4, summary=pitch)
+            return default(system, user)
+
+        self.api.reply = merge
+        result = self.run_editor({"tech-news": {"threshold": 7}})
+        primary, duplicate = result["assessments"]
+        self.assertEqual((primary["stage"], primary["reason"]), ("reanalysis", "outside_scope"))
+        self.assertEqual(duplicate["merged_into"], primary["assessment_id"])
+        self.assertNotIn(pitch, str(result))
+        self.assertFalse(result["editions"])
+
+    def test_pitch_in_translated_title_excludes_all_languages_of_that_item(self):
+        default = self.api.reply
+        pitch = "Let's put together a YouTube walkthrough"
+
+        def translate(system, user):
+            reply = default(system, user)
+            if "# Block contract" in system and "`en`" in user and "example.org/Atlas" in user:
+                reply["title"] = pitch
+            return reply
+
+        self.api.reply = translate
+        self.ingest("Beam")
+        result = self.run_editor({"tech-news": {"topic_dedup": False}}, languages=["ru", "en"])
+        a, b = result["assessments"]
+        self.assertEqual((a["status"], a["reason"]), ("rejected", "outside_scope"))
+        edition, = result["editions"]
+        self.assertEqual(edition["assessment_ids"], [b["assessment_id"]])
+        self.assertNotIn(pitch, str(result))
+        for lang in ("ru", "en"):
+            self.assertNotIn(a["source_url"], edition["markdown"][lang])
+            self.assertNotIn(a["source_url"], edition["overview"][lang])
+
     def test_published_date_unknown_is_not_the_observation_time(self):
         self.ingest("Beam", published_at=None)
         result = self.run_editor({"tech-news": {}})

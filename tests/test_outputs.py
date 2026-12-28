@@ -70,6 +70,53 @@ class OutputTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             public.save(self.key)
 
+    def test_site_links_each_section_to_its_sources_and_other_languages(self):
+        public = Outputs(self.archive, "news", public_sources=[SOURCE])
+        site = public.save(self.key, site=True) / "site"
+        for lang, other in (("ru", "en"), ("en", "ru")):
+            article = (site / f"2026-12-28-{self.key}-{lang}.html").read_text()
+            self.assertIn('name="viewport"', article)
+            self.assertIn('href="index.html"', article)
+            self.assertIn(f'href="2026-12-28-{self.key}-{other}.html"', article)
+            self.assertNotIn("<pre", article)
+            self.assertNotIn("&lt;a id=", article)
+            self.assertNotIn("###", article)
+            for profile in ("tech-news", "tools", "telegram"):
+                self.assertIn(f'href="#item-{profile}-1"', article)
+                self.assertIn(f'id="item-{profile}-1"', article)
+            self.assertEqual(article.count('href="https://video.example.org/1"'), 3)
+            self.assertIn('href="https://example.org/atlas"', article)
+
+    def test_site_treats_model_markup_and_malformed_tool_links_as_text(self):
+        from radar.editor_demo import fixture
+
+        def malicious(route, body):
+            data = fixture(route, body)
+            message = data["choices"][0]["message"]
+            answer = json.loads(message["content"])
+            if "blocks" in answer:
+                answer["title"] = '<img src=x onerror="alert(1)">'
+                answer["blocks"][0]["content"] = '<script>alert(1)</script> [link](javascript:alert(1))'
+                message["content"] = json.dumps(answer)
+            return data
+
+        with Archive(self.database.parent / "unsafe.sqlite") as db:
+            models = prepare(db, "news", AT)
+            models.transport = malicious
+            item = dict(external_id="second", source_url="https://example.org/doc?a=1&b=2", primary=True,
+                        text="Вышел Beam", published_at=AT, links=["https://example.org:bad/tool"])
+            db.ingest(dict(schema=1, mode="live", source=SOURCE, run="more", adapter_revision="demo:1",
+                           observed_at=AT, items=[item]))
+            config = {"profiles": {"tools": dict(CONFIG["profiles"]["tools"], topic_dedup=False)}}
+            edition, = Editor(db, models, config).run("news", at=AT)["editions"]
+            site = Outputs(db, "news", public_sources=[SOURCE]).save(edition["edition_id"], site=True) / "site"
+            html = next(site.glob("*-ru.html")).read_text()
+            self.assertIn("&lt;img", html)
+            self.assertIn("&lt;script&gt;", html)
+            self.assertIn('href="https://example.org/doc?a=1&amp;b=2"', html)
+            for unsafe in ("<script", "<img", 'href="javascript:', 'href="https://example.org:bad/tool"'):
+                self.assertNotIn(unsafe, html)
+
     def test_one_authorized_webhook_on_replay_and_no_implicit_network(self):
         from radar.outputs import Destination
         route = Destination("generic", "https://example.org/hook", [SOURCE])

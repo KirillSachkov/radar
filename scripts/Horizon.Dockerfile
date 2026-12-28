@@ -7,5 +7,6 @@ USER 10001:10001
 ENV HOME=/tmp RADAR_HORIZON_ROOT=/work PYTHONDONTWRITEBYTECODE=1
 COPY --chown=10001:10001 upstream/ .
 RUN uv sync --locked --extra dev --no-editable --no-cache
-COPY manifest.json .venv/radar-build.json
-COPY offline /offline
+COPY --chown=10001:10001 manifest.json .venv/radar-build.json
+COPY --chown=10001:10001 offline /offline
+RUN test -r .venv/radar-build.json && test -r /offline/radar/__init__.py

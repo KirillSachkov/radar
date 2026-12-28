@@ -64,7 +64,8 @@ class Outputs:
                         JOIN edition_inputs USING(assessment_id) WHERE version=NEW.version_id
                     );
                 END""")
-            output_files.save(folder, edition, files, site)
+            jobs = [self.store.get(self.project, a) for a in edition["assessment_ids"]] if site else None
+            output_files.save(folder, edition, files, jobs)
             return folder
 
     def journal(self):

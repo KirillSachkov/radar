@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import socket
+import unicodedata
 from tempfile import TemporaryDirectory
 
 from pydantic import ValidationError
@@ -23,9 +24,43 @@ from src.processing.selection import DigestSelector
 from src.processing.tools import ToolRegistry, ToolResult
 
 
-VIDEO_PITCH = re.compile(
-    r"(?:сними(?:те)?|снять|запиши(?:те)?|записать|идея для|сценарий для) (?:\w+ )?(?:видео|ролик)"
-    r"|(?:shoot|film|record|make|create) (?:a |an )?(?:\w+ )?video|video idea", re.I)
+# Match proposal language in individual generated fields. Source URLs, internal
+# names and adjacent JSON fields must never combine into a recommendation.
+_MEDIUM = (r"(?:видео(?:ролик|обзор|урок|разбор|клип|инструкци|гид|гайд|выпуск|блог)\w*|видео|"
+           r"ролик\w*|шортс\w*|рилс\w*|клип\w*|videos?|vlogs?|reels?|shorts|clips?)")
+_PLATFORM = r"(?:youtube|юту[бп]\w*|тикток\w*|tiktok|tik tok)"
+_CREATE = (r"(?:сними(?:те)?|снять|снимем|запиш(?:и(?:те)?|ем)|записать|"
+           r"сдела(?:й(?:те)?|ем|ть)|созда(?:й(?:те)?|дим|ть)|"
+           r"смонтировать|опубликовать|(?:смонтиру|опублику)(?:й(?:те)?|ем)|"
+           r"(?:подготов|выпуст|запил|вылож|посвят)(?:и(?:те)?|им|ить)|подготовьте|"
+           r"shoot(?:ing)?|film(?:ing)?|record(?:ing)?|mak(?:e|ing)|creat(?:e|ing)|"
+           r"produc(?:e|ing)|publish(?:ing)?|upload(?:ing)?|put together|let s do)")
+_IDEA = r"(?:иде[яюи]|тем[ау]|сценарий|замысел|ideas?|pitch|script|concept|topic)"
+_GAP = r"(?: (?!пост[ауе]?\b|стать[юия]\b|post\b|article\b)\w+){0,6} "
+_PITCH = re.compile(
+    rf"\b(?:{_CREATE}|{_IDEA}|как насчет|how about|what about){_GAP}(?:{_MEDIUM}|{_PLATFORM})\b"
+    rf"|\b(?:{_MEDIUM}|{_PLATFORM}) (?:{_IDEA}|стоит снять|стоит записать)\b"
+    rf"|\b(?:обзор|разбор|сюжет|выпуск|гайд|review|tutorial|walkthrough) (?:для|for) {_PLATFORM}\b"
+    rf"|\b(?:покаж(?:и|ите|ем)|расскаж(?:и|ите|ем)|show|explain) (?:в|на|in|on){_GAP}(?:{_MEDIUM}|{_PLATFORM})\b")
+_CAPABILITY = re.compile(
+    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|lets|allows?|enables?|users can|ability)(?: \w+){0,3} $")
+
+
+def video_pitch(value):
+    if isinstance(value, dict):
+        return any(video_pitch(v) for v in value.values())
+    if isinstance(value, list):
+        return any(video_pitch(v) for v in value)
+    if not isinstance(value, str):
+        return False
+    text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
+    text = re.sub(r"[\u200b-\u200f\ufeff*_]", "", text)
+    for sentence in re.split(r"[.!?;]", text):
+        words = " ".join(re.findall(r"\w+", sentence))
+        for match in _PITCH.finditer(words):
+            if not _CAPABILITY.search(words[:match.start()]):
+                return True
+    return False
 
 
 class Client:
@@ -152,7 +187,7 @@ async def process(request, client):
         classification = item.processing.classification
         result = dict(item.processing.analysis.model_dump(), profile=classification.profile,
                       classification=classification.model_dump())
-        if VIDEO_PITCH.search(item.processing.model_dump_json()):
+        if video_pitch(result):
             decisions[key] = dict(status="rejected", stage="analysis", reason="outside_scope")
             continue
         if result["score"] is None:
@@ -179,7 +214,9 @@ async def process(request, client):
         if batch.failed_count:
             decision.update(status="pending", stage=client.stage, reason="invalid_artifact")
             continue
-        if VIDEO_PITCH.search(item.processing.model_dump_json()):
+        if any(video_pitch(artifact.title) or any(
+                video_pitch(block.title) or video_pitch(block.content) for block in artifact.blocks)
+                for artifact in item.processing.artifacts.values()):
             decision.update(status="rejected", stage="enrichment", reason="outside_scope", summary="", tags=[])
             continue
         if not request["jobs"][item.id]["row"]["published_at"]:
@@ -231,11 +268,14 @@ async def process(request, client):
         result["markdown"][language] = await summary.generate_summary(enriched, date, count, language)
         result["overview"][language] = summary.generate_webhook_overview(enriched, date, count, language)
         view = summary.build_view(enriched, language)
-        ordered = [v for group in view.groups for v in group.items]
-        result["assessment_ids"] = [v.item.id for v in ordered]
-        for v in ordered:
-            decisions[v.item.id]["cards"][language] = summary.generate_webhook_item(
-                v.item, language, v.global_index, len(enriched))
+        result["assessment_ids"] = []
+        for group in view.groups:
+            for v in group.items:
+                result["assessment_ids"].append(v.item.id)
+                decision = decisions[v.item.id]
+                decision.setdefault("presentation", {})[language] = dict(profile=group.name, anchor=v.anchor_id)
+                decision["cards"][language] = summary.generate_webhook_item(
+                    v.item, language, v.global_index, len(enriched))
     return result
 
 
@@ -273,7 +313,12 @@ async def balance(selected, decisions, client, analyzer, selector):
             except AIProviderUnavailableError as exc:
                 decision.update(status="pending", score=None, reason=str(exc))
                 continue
-            decision.update(primary.processing.analysis.model_dump())
+            analysis = primary.processing.analysis.model_dump()
+            if video_pitch(analysis):
+                decisions[primary.id] = dict(status="rejected", profile=profile, stage="reanalysis",
+                                             reason="outside_scope")
+                continue
+            decision.update(analysis)
             if decision["score"] is None:
                 decision.update(status="pending", reason="invalid_analysis")
             elif not selector.passes_profile_filter(primary):
