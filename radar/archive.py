@@ -64,6 +64,29 @@ class Archive:
         with self.db:
             self.db.execute("DELETE FROM grants WHERE project=? AND source=?", (project, source))
 
+    def deletions(self):
+        """Administrative journal for replay after restoring a backup."""
+        return [tuple(row) for row in self.db.execute("SELECT source,external_id FROM erased ORDER BY rowid")]
+
+    def erase(self, source, external_id):
+        """Remove a publication across all projects, including any dependent model results."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("INSERT OR IGNORE INTO erased VALUES (?,?)", (source, external_id))
+            packets = self.db.execute("SELECT digest,payload FROM quarantine WHERE source=?", (source,))
+            for checksum, data in packets.fetchall():
+                packet = self._redact(json.loads(data))
+                self.db.execute("UPDATE quarantine SET payload=? WHERE digest=?", (encode(packet), checksum))
+            rows = self.db.execute("""
+                SELECT v.id, p.id FROM versions v JOIN publications p ON p.id=v.publication_id
+                WHERE p.source=? AND p.external_id=?""", (source, external_id)).fetchall()
+            for version, publication in rows:
+                self.db.execute("DELETE FROM observations WHERE version_id=?", (version,))
+                self.db.execute("DELETE FROM versions WHERE id=?", (version,))
+                # Keep empty identifiers so a stale reference cannot point to a later post.
+                self.db.execute("INSERT INTO versions VALUES (?,?,?,?)",
+                                (version, publication, f"erased-{version}", "{}"))
+
     def cursor(self, source, mode="live"):
         row = self.db.execute("SELECT position FROM cursors WHERE source=? AND mode=?",
                               (source, mode)).fetchone()
@@ -97,6 +120,16 @@ class Archive:
             result.append({**content, **details, **values})
         return result
 
+    def _redact(self, packet):
+        if not isinstance(packet.get("items"), list):
+            return packet
+        erased = {row[0] for row in self.db.execute(
+            "SELECT external_id FROM erased WHERE source=?", (packet["source"],))}
+        return {**packet, "items": [
+            item for item in packet["items"]
+            if not (isinstance(item, dict) and isinstance(item.get("external_id"), str)
+                    and item["external_id"] in erased)]}
+
     def quarantine(self, project):
         rows = self.db.execute("""
             SELECT payload FROM quarantine JOIN grants USING(source)
@@ -106,8 +139,9 @@ class Archive:
     def ingest(self, packet, *, before_cursor=None):
         if packet.get("schema") != 1 or type(packet["schema"]) is not int or packet.get("truncated"):
             with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
                 self.db.execute("INSERT OR IGNORE INTO quarantine VALUES (?,?,?)",
-                                (digest(packet), packet["source"], encode(packet)))
+                                (digest(packet), packet["source"], encode(self._redact(packet))))
             reason = "truncated" if packet.get("truncated") else "unknown_schema"
             return {"status": "quarantine", "reason": reason}
         packet = {**packet, "observed_at": utc(packet["observed_at"])}
@@ -134,15 +168,22 @@ class Archive:
             rejected = sum(reasons.values())
             report.update(received=len(packet["items"]) + rejected, accepted=0, unchanged=0,
                           rejected=rejected, reasons=reasons, attempt=packet.get("attempt", 1))
+            erased = 0
             for item in packet["items"]:
                 if not valid_item(item):
                     reasons["invalid_item"] = reasons.get("invalid_item", 0) + 1
                     report["rejected"] += 1
                     continue
+                if self.db.execute("SELECT 1 FROM erased WHERE source=? AND external_id=?",
+                                   (packet["source"], item["external_id"])).fetchone():
+                    erased += 1
+                    reasons["erased"] = reasons.get("erased", 0) + 1
+                    report["rejected"] += 1
+                    continue
                 result = self._observe(batch.lastrowid, packet, item)
                 report[result] += 1
             status = packet.get("status", "success" if packet["items"] else "empty")
-            if report["rejected"] and status in {"success", "empty"}:
+            if report["rejected"] > erased and status in {"success", "empty"}:
                 status = "partial_failure" if report["accepted"] + report["unchanged"] else "failure"
             report["status"] = status
             if status not in {"success", "empty"}:
