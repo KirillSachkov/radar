@@ -1,0 +1,5 @@
+[
+  {"source": "github:demo:app", "interval": 86400, "input": "sources.json#releases"},
+  {"source": "github:trending", "interval": 86400, "input": "sources.json#trending"},
+  {"source": "telegram:preview:demochannel:2026-12-01", "interval": 86400, "input": "sources.json#telegram"}
+]

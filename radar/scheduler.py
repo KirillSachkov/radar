@@ -7,12 +7,7 @@ import re
 import time
 from uuid import uuid4
 
-
-LIMITATIONS = {
-    "allow_collect", "allow_store", "allow_network", "allow_hosts", "unsafe_url",
-    "host_denied", "encoding", "request_limit", "timeout", "fixture_mismatch",
-    "network", "size_limit", "one_target_required", "unknown_schema", "truncated",
-}
+from .archive import LIMITATIONS
 
 
 def iso(seconds):

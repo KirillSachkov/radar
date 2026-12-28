@@ -42,14 +42,14 @@ def configure(queue, path, projects):
     return inputs
 
 
-def collect(inputs, job):
+def collect(inputs, job, archive):
     options = inputs[job.source, job.mode]
     if isinstance(options, Path):
         packet = rss_packet(source=job.source, run=job.run, start=job.start, end=job.end,
                             url="https://demo.invalid/rss", body=options.read_text(encoding="utf-8"))
     else:
         from .sources import fetch
-        packet = fetch(job, options)
+        packet = fetch(job, options, archive=archive)
     return {**packet, "mode": job.mode, "observed_at": job.observed_at}
 
 
@@ -66,7 +66,7 @@ def serve(path, inputs, observer):
         with Archive(path) as archive:
             queue = Scheduler(archive, targets=inputs)
             while not stop.is_set():
-                if not queue.step(lambda job: collect(inputs, job), mode=mode):
+                if not queue.step(lambda job: collect(inputs, job, archive), mode=mode):
                     stop.wait(0.25)
 
     # Live reads have dedicated slots, even while a history window is in flight.
@@ -126,7 +126,7 @@ def main():
 
             def fetch(job):
                 remaining.remove((job.source, job.mode))
-                return collect(inputs, job)
+                return collect(inputs, job, archive)
 
             while queue.step(fetch):
                 pass
