@@ -1,0 +1,21 @@
+{
+  "monitor": "atlas-monitor.json",
+  "fixture": true,
+  "shared": 400000,
+  "projects": {
+    "news": {
+      "sources": {"github:atlas": {"providers": ["https://demo.invalid/v1"]}},
+      "editor": "editor.json",
+      "interval": 60,
+      "budget": 200000,
+      "recipient": 101
+    },
+    "tools": {
+      "sources": {"github:atlas": {"providers": ["https://demo.invalid/v1"]}},
+      "editor": "editor.json",
+      "only": ["tools"],
+      "interval": 300,
+      "budget": 200000
+    }
+  }
+}

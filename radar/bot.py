@@ -243,12 +243,16 @@ def main():
     if args.reconcile is not None and not args.outcome:
         parser.error("Укажите подтверждённый результат --outcome")
     settings = json.loads(args.settings.read_text()) if args.settings else {}
-    transport = Telegram(os.environ.get("RADAR_BOT_TOKEN", "")) if args.serve else None
 
     def now():
         return datetime.now(timezone.utc).isoformat()
 
     with Archive(args.db) as archive:
+        if args.serve and archive.db.execute("SELECT 1 FROM sqlite_master WHERE name='installation'").fetchone():
+            state = archive.db.execute("SELECT fixture,saved,policy FROM installation").fetchone()
+            if state["fixture"] or state["saved"] or not state["policy"]:
+                parser.error("Доставка из демонстрации, копии или непроверенной установки запрещена")
+        transport = Telegram(os.environ.get("RADAR_BOT_TOKEN", "")) if args.serve else None
         bot = Bot(archive, args.project, args.user, transport, own_source=args.own_source, **settings)
         if args.reconcile is not None:
             bot.reconcile(args.reconcile, received=args.outcome == "received")

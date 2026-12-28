@@ -57,7 +57,7 @@ def emit(data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
-def serve(path, inputs, observer):
+def serve(path, inputs, observer, *, consumers=()):
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
@@ -71,8 +71,9 @@ def serve(path, inputs, observer):
 
     # Live reads have dedicated slots, even while a history window is in flight.
     lanes = [mode for mode in ("live", "live", "archive") if any(k[1] == mode for k in inputs)]
-    with ThreadPoolExecutor(max_workers=len(lanes)) as workers:
+    with ThreadPoolExecutor(max_workers=len(lanes)+len(consumers)) as workers:
         running = [workers.submit(worker, mode) for mode in lanes]
+        running.extend(workers.submit(consume, stop) for consume in consumers)
         warnings = set()
         try:
             while not stop.is_set():

@@ -1,0 +1,151 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from radar import Archive
+from radar.bot import Bot
+from radar.horizon import ROOT
+
+AT = "2026-12-28T09:10:00Z"
+
+
+class Operations(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.db = self.root / "pilot.sqlite"
+
+    def run_cli(self, command, *args):
+        return subprocess.run([sys.executable, "-m", "radar.service", "--db", self.db, command,
+                               *args], cwd=ROOT, capture_output=True, text=True, timeout=90)
+
+    def cli(self, command, *args):
+        run = self.run_cli(command, *args)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_one_collection_independent_editions_and_handoff(self):
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        result = self.cli("once", *options, "--at", AT)
+        self.assertIn("Atlas", result["news"]["editions"][0]["markdown"]["ru"])
+        self.assertEqual(len(result["news"]["editions"][0]["assessment_ids"]), 3)
+        self.assertEqual(len(result["tools"]["editions"][0]["assessment_ids"]), 1)
+        self.assertFalse(self.cli("once", *options, "--at", AT)["news"]["editions"])
+        with Archive(self.db) as archive:
+            self.assertEqual(len(archive.reports("news")), 1)
+            self.assertEqual(archive.observations("news"), archive.observations("tools"))
+            self.assertEqual(Bot(archive, "news", 101, None).status(at=AT)["delivery"], {"pending": 1})
+            self.assertEqual(Bot(archive, "tools", 101, None).status(at=AT)["delivery"], {})
+
+    def test_daily_comparison_after_restart_and_diagnostics(self):
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        self.cli("once", *options, "--at", AT)
+        tomorrow = [*options, "--at", "2026-12-29T00:01:00Z"]
+        result = self.cli("once", *tomorrow)["news"]["daily"]["telegram"]
+        orders = result["days"][0]["orders"]
+        self.assertEqual(len(orders["baseline"]), 1)
+        self.assertEqual(orders["references"], orders["baseline"])
+        self.assertEqual(self.cli("once", *tomorrow)["news"]["daily"], {})
+        status = self.cli("status")
+        self.assertEqual(status["projects"]["news"]["assessments"], {"selected": 3})
+        self.assertEqual(status["projects"]["news"]["delivery"], {"pending": 1})
+        self.assertEqual(len(status["targets"]), 1)
+        self.assertNotIn("Поиск повторов", json.dumps(status, ensure_ascii=False))
+
+    def test_run_uses_project_lanes_without_regranting(self):
+        import time
+
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        with Archive(self.db) as archive:
+            archive.revoke("tools", "github:atlas")
+            archive.ingest(dict(schema=1, mode="live", source="github:atlas", run="seed",
+                                observed_at="2025-01-01T00:00:00Z", adapter_revision="seed",
+                                items=[dict(external_id="a", source_url="https://example.org/a",
+                                            text="Вышел Atlas", primary=True)]))
+        worker = subprocess.Popen([sys.executable, "-m", "radar.service", "--db", self.db, "run",
+                                   *options], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            end = time.monotonic() + 30
+            while worker.poll() is None and time.monotonic() < end:
+                status = self.cli("status")
+                if status["projects"]["news"]["delivery"] and status["targets"][0]["last_end"]:
+                    break
+                time.sleep(.2)
+        finally:
+            if worker.poll() is None:
+                worker.terminate()
+            output, error = worker.communicate(timeout=30)
+        self.assertEqual(worker.returncode, 0, error)
+        self.assertIn('"event": "editor"', output)
+        self.assertNotIn("Вышел Atlas", output)
+        self.assertNotIn("tools", self.cli("status")["projects"])
+        self.assertEqual(self.cli("status")["projects"]["news"]["delivery"], {"pending": 1})
+
+    def test_restore_separate_database_replays_later_erasure_revoke_and_delivery(self):
+        from radar.api import API
+
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        self.cli("once", *options, "--at", AT)
+        snapshot = self.root / "snapshot.db"
+        journal = self.root / "latest.db"
+        restored = self.root / "restored.db"
+        with Archive(self.db) as archive:
+            token = API(archive).issue("news", "reader")
+            archive.grant("news", "local")
+            archive.ingest(dict(schema=1, mode="archive", source="local", run="seed",
+                                observed_at=AT, adapter_revision="seed",
+                                items=[dict(external_id="a", text="Отозвано")]))
+        self.cli("backup", "--to", snapshot)
+        with Archive(self.db) as archive:
+            archive.revoke("tools", "github:atlas")
+            archive.erase("local", "a")
+            bot = Bot(archive, "news", 101, lambda *args: {"message_id": 45}, slots=["12:10"])
+            bot.tick(at=AT)
+            self.assertEqual(bot.status(at=AT)["delivery"], {"sent": 1})
+        self.cli("backup", "--to", journal)
+        self.db = snapshot
+        self.cli("restore", "--to", restored, "--journal", journal)
+        self.assertNotEqual(self.run_cli("restore", "--to", restored, "--journal", journal).returncode, 0)
+        with Archive(restored) as archive:
+            self.assertEqual(len(archive.observations("news")), 1)
+            self.assertEqual(archive.observations("tools"), [])
+            self.assertEqual(archive.deletions(), [("local", "a")])
+            with self.assertRaises(PermissionError):
+                API(archive).call(token, "search_events", {"project": "news"})
+            bot = Bot(archive, "news", 101, None)
+            self.assertEqual(bot.status(at=AT)["delivery"], {"sent": 1})
+            self.assertTrue(bot.status(at=AT)["paused"])
+
+    def test_owner_policy_change_requires_apply_and_revokes_removed_project(self):
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        config = json.loads((ROOT / "examples/service.json").read_text())
+        config["projects"].pop("tools")
+        config["projects"]["news"]["budget"] = 0
+        config["monitor"] = str(ROOT / "examples/atlas-monitor.json")
+        config["projects"]["news"]["editor"] = str(ROOT / "examples/editor.json")
+        path = self.root / "settings.json"
+        path.write_text(json.dumps(config))
+        result = self.run_cli("once", "--config", path, "--at", AT)
+        self.assertNotEqual(result.returncode, 0)
+        self.cli("apply", "--config", path)
+        self.assertEqual(self.cli("once", "--config", path, "--at", AT)["news"]["editions"], [])
+        self.assertNotIn("tools", self.cli("status")["projects"])
+
+    def test_new_external_installation_and_fixture_send_require_opt_in(self):
+        config = self.root / "external.json"
+        config.write_text('{"fixture": false}')
+        self.assertNotEqual(self.run_cli("init", "--config", config).returncode, 0)
+        self.assertFalse(self.db.exists())
+        self.cli("init", "--config", "examples/service.json")
+        run = subprocess.run([sys.executable, "-m", "radar.bot", "--db", self.db, "--project", "news",
+                              "--user", "101", "--serve"], env={}, text=True, capture_output=True)
+        self.assertIn("Доставка из демонстрации", run.stderr)
