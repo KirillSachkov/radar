@@ -1,13 +1,15 @@
 """Offline views of reader response. Measurements are never extrapolated."""
 from collections import defaultdict
+from datetime import timedelta
 import re
 from statistics import median
 
 from . import channels, history
 from .archive import utc
 from .assessments import Assessments
-from .events import Events
+from .events import Events, moment
 from .feedback import Feedback
+from .comparison import compare, contaminated
 
 
 FORMATS = {"реклама": "реклама", "личное": "личное", "закреп": "закреп",
@@ -82,12 +84,12 @@ class Audience:
         at = job["cutoff"]
         if not self.feedback.learning(project, user, at=at):
             return {}
-        held = channels.excluded(self.archive, project)
+        held = contaminated(self.archive, project)
         votes = {}
         for mark in self.feedback.list(project, user, at=at):
             old = self.store.get(project, mark["assessment_id"])
             if (old["profile"] != job["profile"] or old["event_id"] == job["event_id"]
-                    or old["at"].rstrip("Z") >= at.rstrip("Z") or old["source"] in held
+                    or old["at"].rstrip("Z") >= at.rstrip("Z") or old["assessment_id"] in held
                     or not tags.intersection(t.casefold().lstrip("#") for t in old.get("tags", []))):
                 continue
             if mark["action"] in ("save", "write", "like", "published"):
@@ -96,10 +98,44 @@ class Audience:
                 votes[old["event_id"]] = -1
         return votes
 
+    def _growth(self, project, job, changes):
+        end = moment(job["cutoff"])
+        held = channels.excluded(self.archive, project) | {self.own_source}
+
+        def window(value):
+            age = end - moment(value)
+            if timedelta() <= age < timedelta(days=2):
+                return age.days
+
+        active = [set(), set()]
+        for run in self.archive.reports(project):
+            period = window(run["observed_at"])
+            if (period is not None and run["source"] not in held and run["mode"] == "live"
+                    and run["status"] in ("success", "empty")):
+                active[period].add(run["source"])
+        origins = [set(), set()]
+        seen = set()
+        for change in changes:
+            if change["event_id"] != job["event_id"]:
+                continue
+            for row in change["evidence"]:
+                if row["mode"] != "live" or row["source"] in held or row["source"] in seen:
+                    continue
+                seen.add(row["source"])
+                period = window(row["observed_at"])
+                if period is not None:
+                    links = row["links"] or []
+                    key = links[0] if len(links) == 1 and isinstance(links[0], str) else row["source_url"]
+                    origins[period].add(key or row["source"])
+        missing = sorted(active[1] - active[0])
+        current, previous = map(len, origins)
+        return dict(previous=previous, current=current, missing=missing,
+                    delta=current - previous if active[1] and not missing else None)
+
     def card(self, project, user, assessment_id):
         """Add reader context only on authorized display, outside stored editions and prompts."""
         job = self.store.get(project, assessment_id)
-        if not job or job["source"] in channels.excluded(self.archive, project):
+        if not job or assessment_id in contaminated(self.archive, project):
             raise PermissionError("Оценка недоступна")
         cards = job.get("cards", {})
         card = cards.get("ru", next(iter(cards.values()), job["reason"]))
@@ -120,12 +156,11 @@ class Audience:
         return card + "\n" + "\n".join(lines)
 
     def compare(self, project, user, **options):
-        from .comparison import compare
         return compare(self, project, user, **options)
 
     def explain(self, project, user, assessment_id):
         job = self.store.get(project, assessment_id)
-        if not job or job["source"] in channels.excluded(self.archive, project):
+        if not job or assessment_id in contaminated(self.archive, project):
             raise PermissionError("Оценка недоступна")
         at = job["cutoff"]
         changes = self.events.timeline(project, at=at)["changes"]
@@ -170,6 +205,7 @@ class Audience:
         votes = self._preferences(project, user, job, tags)
         return dict(cutoff=at, examples=_representative(examples), owner=sum(votes.values()),
                     owner_events=votes, reason=reason, matches=len(examples),
+                    growth=self._growth(project, job, changes),
                     own=median(signals["own"]) if len(signals["own"]) >= 10 else None,
                     references=median(signals["references"]) if len(signals["references"]) >= 10 else None)
 
@@ -194,3 +230,53 @@ def _representative(examples):
     if ordinary and ordinary[0] not in ranked[:5]:
         return ranked[:4] + ordinary[:1]
     return ranked[:5]
+
+
+def main():
+    import argparse
+    import json
+    from pathlib import Path
+    from .archive import Archive
+    from .source_value import source_value
+
+    parser = argparse.ArgumentParser(description="Сравнить подборки и вклад источников без сети")
+    parser.add_argument("--db", type=Path, required=True)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--user", required=True)
+    parser.add_argument("--own-source")
+    parser.add_argument("--at", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("groups")
+    compare = commands.add_parser("compare")
+    compare.add_argument("--start", required=True)
+    compare.add_argument("--profile", required=True)
+    compare.add_argument("--limit", type=int, default=5)
+    compare.add_argument("--shown", type=Path)
+    source = commands.add_parser("source")
+    source.add_argument("source")
+    source.add_argument("--start", required=True)
+    source.add_argument("--cost-per-run", type=int)
+    args = parser.parse_args()
+    if not args.db.is_file():
+        parser.error("Архив не найден")
+    try:
+        with Archive(args.db) as archive:
+            audience = Audience(archive, args.own_source)
+            if args.command == "groups":
+                result = audience.groups(args.project, at=args.at)
+            elif args.command == "compare":
+                shown = json.loads(args.shown.read_text()) if args.shown else []
+                if not isinstance(shown, list) or not all(isinstance(s, str) for s in shown):
+                    parser.error("Нужен список ID показанных оценок")
+                result = audience.compare(args.project, args.user, start=args.start, at=args.at,
+                                          profile=args.profile, limit=args.limit, shown=shown)
+            else:
+                result = source_value(archive, args.project, args.user, source=args.source, start=args.start,
+                                      at=args.at, own_source=args.own_source, cost_per_run=args.cost_per_run)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (ValueError, PermissionError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

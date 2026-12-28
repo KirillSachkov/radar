@@ -2,10 +2,21 @@
 from collections import defaultdict
 
 from . import channels
-from .archive import utc
+from .archive import encode, utc
 
 
 VARIANTS = ("baseline", "topic", "own", "references")
+
+
+def contaminated(archive, project):
+    """Exclude decisions made before a channel was moved to the control group."""
+    held = channels.excluded(archive, project)
+    if not held:
+        return set()
+    rows = archive.db.execute("""
+        SELECT DISTINCT assessment_id FROM assessment_inputs WHERE project=?
+        AND source IN (SELECT value FROM json_each(?))""", (project, encode(sorted(held))))
+    return {r[0] for r in rows}
 
 
 def _rank(job, signals):
@@ -51,13 +62,13 @@ def compare(audience, project, user, *, start, at, profile, limit=5, shown=()):
     if start.rstrip("Z") > at.rstrip("Z") or type(limit) is not int or limit < 1:
         raise ValueError("Проверьте период и размер выдачи")
     by_day = defaultdict(dict)
-    held = channels.excluded(audience.archive, project)
+    held = contaminated(audience.archive, project)
     for edition in audience.store.editions(project, at=at):
         if edition["mode"] != "live" or edition["at"].rstrip("Z") < start.rstrip("Z"):
             continue
         for key in edition["assessment_ids"]:
             job = audience.store.get(project, key)
-            if job["profile"] != profile or job.get("purpose") != "telegram" or job["source"] in held:
+            if job["profile"] != profile or job.get("purpose") != "telegram" or key in held:
                 continue
             signals = audience.explain(project, user, key)
             signals.update(scores=_rank(job, signals), urgent=job["urgent"], confirmed=job["change"]["confirmed"],
@@ -65,8 +76,8 @@ def compare(audience, project, user, *, start, at, profile, limit=5, shown=()):
             by_day[edition["at"][:10]][key] = signals
     days = []
     for day, entries in by_day.items():
-        orders = {"baseline": list(entries)[:limit]}
-        for v in VARIANTS[1:]:
+        orders = {}
+        for v in VARIANTS:
             orders[v] = sorted(entries, key=lambda k: entries[k]["scores"][v], reverse=True)[:limit]
         days.append(dict(day=day, signals=entries, orders=orders))
     labels = audience.feedback.list(project, user, at=at)
