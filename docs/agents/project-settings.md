@@ -1,15 +1,28 @@
 # Project settings
 
-## Workflow
+Use `pipeline` for the order of work. These settings take priority in Radar.
 
-Use the installed Matt Pocock skills as needed. For investigation start with research or wayfinder. Resolve terms with domain-modeling. Draft with to-spec. Keep requirements in SPEC.md and link the revision from the issue. Split approved scope with to-tickets on assignment. For a single ticket use implement, for an explicitly assigned set use implement-spec. Follow tdd, code-review and pr for implementation. Track bugs with diagnosing-bugs. Use [the tracker](issue-tracker.md).
+| Question | Here |
+| --- | --- |
+| Delivery | PR into `main`. See [merge checks](pipeline.json) |
+| Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main`, for the implementers of a spec `~/Worktrees/radar/<ticket>`. Preserve other writers' work |
+| Checks | `python3 scripts/check.py` (offline, under a second) and `git diff --check origin/main...HEAD` after the task commit |
+| CI | [project-check](../../.github/workflows/check.yml) on push and pull_request. Require green on the latest PR revision and verify main after merge |
+| Verification | `verify-app` with [the local procedure](verify.md) |
+| Tests | [Testing strategy](testing.md). Product acceptance cases live in [the plan](../verification.md) |
 
-- Workplace: current checkout on a dedicated branch for implementation. Keep other writers' changes intact.
-- Delivery route: PR for changes after initial setup. Owner decides merges and rollout.
-- Delivery checks: python3 scripts/check.py and git diff --check. Run the affected [behavior checks](../verification.md) for the claim being made.
-- Required CI: project-check on the exact revision.
-- After merge: clean up only your own temporary resources.
-- Verification: reproduce the changed behavior before delivery. Record the revision, input, result, and omissions. Distinguish upstream checks from Radar end-to-end checks.
-- Verifier: author checks the work. Independent review for implementation.
-- Verification report: local .evidence/ with a sanitized summary on the issue or PR.
-- Testing strategy: [acceptance plan](../verification.md). For dependency updates follow [ADR 1](../adr/0001-horizon.md).
+## Routes
+
+Use the full route for changing event identity, freshness, delivery policy, source credentials, data visibility or the Horizon adapter. Project commands and installed skills must be exercised as tools. A change to the human-readable draft alone is a document change.
+
+## The owner decides also
+
+Ask for the owner's explicit approval before merging each PR. Keep it in draft until approval. A request to discuss, plan or prepare a spec does not start implementation. Keep the agreed requirements in [SPEC](../../SPEC.md) and reference the exact revision in the implementation Issue when assigned.
+
+## Release
+
+No application is deployed. The checked main branch is the current documentation and development setup. There is no release command. Before first deployment, document start, version check, rollback and data recovery here. Do not switch the existing news bot or enable live delivery as part of setup.
+
+## Clean up
+
+After merge, verify main, fast-forward the project checkout when it is on a clean main, and remove only the worktree and branch of this task and its own temporary evidence. Keep another session's branch, files and processes intact.

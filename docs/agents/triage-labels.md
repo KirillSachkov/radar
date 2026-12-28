@@ -1,3 +1,12 @@
 # Triage labels
 
-Map needs-triage to idea, needs-info to waiting with a question, ready-for-agent to todo, ready-for-human to waiting with the human action. Claim work with in-progress. Map wontfix to closed as not planned after owner approval. Keep bug and enhancement as optional categories. [Tracker rules](issue-tracker.md) own state changes. External PRs are outside the request queue.
+Skills name five roles. Here they are the labels of [the tracker](issue-tracker.md):
+
+| Role in a skill | Label here |
+| --- | --- |
+| `needs-triage` | `idea` |
+| `needs-info`, `ready-for-human` | `waiting`, with a comment that says what is needed |
+| `ready-for-agent` | `todo` |
+| `wontfix` | none: close as "not planned", with the reason |
+
+Taking a task means the label `in-progress`; a skill that says nothing of it means it too. Wayfinder decisions carry their own labels.
