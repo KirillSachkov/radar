@@ -83,7 +83,7 @@ def destination(url, hosts, fixture, deadline):
     return host, str(addresses[0])
 
 
-def https(request, host, address, timeout, limit):
+def https(request, host, address, timeout, limit, *, custom_headers=False):
     # Connect to the checked address, retain the hostname for TLS and Host.
     if timeout <= 0 or limit <= 0:
         raise Restricted("timeout" if timeout <= 0 else "size_limit")
@@ -103,6 +103,9 @@ def https(request, host, address, timeout, limit):
     try:
         headers = {k: v for k, v in request["headers"].items()
                    if k in {"user-agent", "accept", "accept-language", "content-type", "authorization"}}
+        if custom_headers:
+            headers = {k: v for k, v in request["headers"].items()
+                       if k.lower() not in {"host", "content-length", "transfer-encoding", "connection"}}
         headers["accept-encoding"] = "identity"
         connection.request(request["method"], request["path"], request["body"].encode(), headers)
         # A Connection: close response detaches the socket from the connection.
