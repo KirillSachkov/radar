@@ -57,6 +57,43 @@ class EditorTest(unittest.TestCase):
     def run_editor(self, profiles, *, at=AT, **config):
         return Editor(self.archive, self.models, dict(profiles=profiles, **config)).run("news", at=at)
 
+    def test_snapshot_replay_allows_another_writer_and_rechecks_revoked_grants(self):
+        import sqlite3
+        from pathlib import Path
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as working:
+            db = Path(working) / "pilot.db"
+            with Archive(db) as reader, Archive(db) as writer:
+                models = Models(reader)
+                models.budgets(0, {"news": 0})
+                reader.grant("news", "archive")
+                reader.ingest(dict(schema=1, mode="archive", source="archive", run="seed",
+                                   observed_at=AT, adapter_revision="seed",
+                                   items=[dict(external_id=str(i), text="Материал") for i in range(500)]))
+                reader.grant("news", "feed")
+                reader.ingest(dict(schema=1, mode="live", source="feed", run="one",
+                                   observed_at=AT, adapter_revision="seed",
+                                   items=[dict(external_id="a", text="Atlas outage")]))
+                editor = Editor(reader, models, {"profiles": {"tech-news": {}}})
+                writer.db.execute("PRAGMA busy_timeout=1")
+                completed = []
+
+                def during_scan():
+                    if not completed:
+                        try:
+                            writer.revoke("news", "feed")
+                        except sqlite3.OperationalError as exc:
+                            completed.append(str(exc))
+                        else:
+                            completed.append("revoked")
+                    return 0
+
+                reader.db.set_progress_handler(during_scan, 5000)
+                result = editor.run("news", at=AT)
+                self.assertEqual(completed, ["revoked"])
+                self.assertEqual(result["assessments"], [])
+
     def test_revocation_during_call_retries_unrelated_card_with_edition_and_outbox(self):
         from radar.bot import Bot
         from radar.assessments import Assessments

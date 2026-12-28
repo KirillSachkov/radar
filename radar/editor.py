@@ -1,6 +1,7 @@
 """Profile decisions over a single authorized replay. No collection or delivery."""
 import json
 import re
+import sqlite3
 
 from .archive import digest, utc
 from .assessments import Assessments
@@ -108,9 +109,17 @@ class Editor:
     def run(self, project, *, at, mode="live", on_saved=None):
         at = utc(at)
         db = self.archive.db
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            jobs = self._plan(project, at, mode)
+        # WAL readers do not block collection. A competing commit makes the snapshot
+        # unsuitable for writing decisions, so replay grants and evidence before retry.
+        for attempt in range(3):
+            try:
+                with db:
+                    db.execute("BEGIN")
+                    jobs = self._plan(project, at, mode)
+                break
+            except sqlite3.OperationalError as exc:
+                if attempt == 2 or "database is locked" not in str(exc):
+                    raise
 
         history_inputs = {}
 

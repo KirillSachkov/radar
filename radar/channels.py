@@ -56,7 +56,8 @@ def _setup(db):
 
 
 def subscriptions(archive, project):
-    _setup(archive.db)
+    if not archive.db.execute("SELECT 1 FROM sqlite_master WHERE name='channel_subscriptions'").fetchone():
+        return {}
     rows = archive.db.execute(
         "SELECT source, config FROM channel_subscriptions WHERE project=?", (project,))
     return {row["source"]: json.loads(row["config"]) for row in rows}
@@ -81,6 +82,7 @@ def confirm(archive, project, config):
     db = archive.db
     with db:
         db.execute("BEGIN IMMEDIATE")
+        _setup(db)
         current = subscriptions(archive, project)
         if any(s != source and c["handle"] == handle for s, c in current.items()):
             raise ValueError("Адрес уже связан с другим ID")
