@@ -40,10 +40,23 @@ for key in ("tag", "commit"):
     check(pins["horizon"][key] in read("docs/research/horizon.md"), f"Audit {key} mismatch")
 locked = set(json.loads(read(".agents/skills.lock.json"))["skills"])
 files = {p.parent.name for p in (ROOT / ".agents/skills").glob("*/SKILL.md")}
-check(locked == files and len(locked) == pins["skills"]["project_count"], "Skill inventory mismatch")
+check(locked == files, f"Skill inventory mismatch: {sorted(locked ^ files)}")
 check((ROOT / ".claude/skills").resolve() == (ROOT / ".agents/skills").resolve(), "Broken skills link")
-check({"to-spec", "to-tickets", "tdd", "implement", "implement-spec", "code-review"} <= files,
-      "Missing engineering skills")
+# Snapshot of the required pack. CI has no access to the private skill library.
+dev = {
+    "code-review", "codebase-design", "diagnosing-bugs", "domain-modeling",
+    "grill-with-docs", "grilling", "implement", "implement-spec",
+    "improve-codebase-architecture", "owner-gate", "pipeline", "pr",
+    "prototype", "research", "retro", "setup-project",
+    "tdd", "to-spec", "to-tickets", "verify-app",
+    "wayfinder",
+}
+check(dev <= files, f"Missing dev skills: {sorted(dev - files)}")
+gate = json.loads(read("docs/agents/pipeline.json"))
+check(gate.get("checks") == ["project-check"] and gate.get("base") == "main",
+      "Expected project-check on main")
+check("  project-check:" in read(".github/workflows/check.yml"), "Missing project-check job")
+check((ROOT / ".agents/skills/pipeline/land.py").is_file(), "Missing merge gate")
 
 requirements = re.findall(r"^\| (R\d+) \|", read("SPEC.md"), re.M)
 plan = read("docs/verification.md").split("## Как измерить")[0]

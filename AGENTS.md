@@ -1,12 +1,13 @@
 # Radar
 
-Reply to Kirill in Russian. Use Russian for specs, issues, reports and PRs. Keep agent instructions in English.
-Start with [README](README.md) for scope and current status. Edit [the spec](SPEC.md) for product requirements, [the design](docs/design.md) for contracts, and [the acceptance plan](docs/verification.md) for evidence.
-A request to research or specify stops before implementation. Do not start ingestion, enable accounts, spend, send, publish content or deploy from a planning assignment.
+Radar is a proposed news and content discovery service. Read [README](README.md) for the current stage. Write to people in Russian. Keep agent instructions in English.
 
-## Agent skills
+| Task | Start here |
+| --- | --- |
+| Build, fix, change, merge or release | The `pipeline` skill and [project settings](docs/agents/project-settings.md) |
+| Discuss architecture or plan work | [Domain documents](docs/agents/domain.md). Treat [SPEC](SPEC.md) as a draft until agreed. Discussion does not assign implementation |
+| Record a task or idea, take the next one | [Issue tracker](docs/agents/issue-tracker.md) and [label mapping](docs/agents/triage-labels.md) |
+| Change instructions or skills | `writing-for-agents`. Use `skill-library` for skills and `setup-project` for development settings |
+| Evaluate Horizon or collect channel references | [Integration ADR](docs/adr/0001-horizon.md), [audit](docs/research/horizon.md) and [selection protocol](docs/channels.md) |
 
-- Read [domain rules](docs/agents/domain.md) for terminology and decisions. For Horizon changes use [ADR 1](docs/adr/0001-horizon.md) and [the audit](docs/research/horizon.md).
-- Record channel submissions and their provenance per [the selection protocol](docs/channels.md). Keep private lists, session files, media and raw messages outside Git.
-- Track tasks and ideas in GitHub Issues per [issue tracker](docs/agents/issue-tracker.md) and [triage labels](docs/agents/triage-labels.md).
-- Use [project settings](docs/agents/project-settings.md) for development and checks. Only execute a spec or dispatch implementation when explicitly assigned.
+Keep private lists, session files, media and raw messages outside Git. A planning request does not authorize ingestion, account connections, spending, publication, deployment or dispatching implementation.
