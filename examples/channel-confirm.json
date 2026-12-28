@@ -1,0 +1,6 @@
+{
+  "id": 45, "evidence": "https://t.me/radar_demo/42",
+  "reason": "Проверка на искусственном экспорте",
+  "roles": ["news", "reference"], "control": false,
+  "public": true, "collect": true, "store": true, "read": true
+}
