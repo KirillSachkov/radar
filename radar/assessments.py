@@ -97,7 +97,7 @@ class Assessments:
             for position, group in enumerate(groups):
                 if group["decision"] == "split":
                     groups[position] = {"decision": "split"}
-                    members.extend((job["assessment_id"], position, job["project"], encode(by_observation[i]), i)
+                    members.extend((job["assessment_id"], position, encode(by_observation[i]), job["project"], i)
                                    for i in group["observation_ids"])
         saved = self.db.execute("""
             UPDATE assessments SET status=?,at=?,snapshot=?
@@ -107,7 +107,8 @@ class Assessments:
             self.db.execute("DELETE FROM assessment_splits WHERE assessment_id=?", (job["assessment_id"],))
             self.db.executemany("""
                 INSERT INTO assessment_splits
-                SELECT ?,?,?,b.source,o.id,? FROM observations o JOIN batches b ON b.id=o.batch_id
+                SELECT ?,?,g.project,b.source,o.id,? FROM observations o JOIN batches b ON b.id=o.batch_id
+                JOIN grants g ON g.source=b.source AND g.project=?
                 WHERE o.id=?""", members)
         return saved
 

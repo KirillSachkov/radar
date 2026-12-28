@@ -89,6 +89,26 @@ class SearchTests(unittest.TestCase):
             search.index("A", at=AT, batch_size=1)
             self.assertEqual(self.calls, expected)
 
+    def test_budget_retry_wraps_live_batch_once_before_using_archive(self):
+        self.archive.grant("mixed", "mixed")
+        for mode, texts in (("live", ["l001", "l002", "l003", "l004", "l005"]),
+                            ("archive", ["a001", "a002", "a003"])):
+            self.archive.ingest(packet(source="mixed", run=mode, mode=mode,
+                                       items=[{"external_id": t, "text": t} for t in texts]))
+        search = self.vectors()
+        search.models.allow("mixed", "mixed", providers=[URL], index=True)
+        search.models.budgets(0, {"mixed": 0})
+        self.assertEqual(search.index("mixed", at=AT, batch_size=4)["vectors"], {"budget": 4})
+
+        # Each request reserves 52 and spends 2, so the top-up buys two vectors.
+        search.models.budgets(54, {"mixed": 54})
+        search.index("mixed", at=AT, batch_size=4)
+        self.assertEqual(self.calls, ["l005", "l001"])
+
+        search.models.budgets(1000, {"mixed": 1000})
+        search.index("mixed", at=AT, batch_size=4)
+        self.assertEqual(self.calls[2:], ["l004", "l002", "l003", "a001"])
+
     def test_embedding_cost_dedupe_per_rights_and_model_offline_neighbors(self):
         search = self.vectors()
         estimate = search.estimate("A", at=AT)

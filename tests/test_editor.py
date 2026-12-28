@@ -102,10 +102,17 @@ class EditorTest(unittest.TestCase):
                 self.assertEqual([a["source"] for a in result["assessments"]], ["second"])
 
     def test_revocation_during_call_retries_unrelated_card_with_edition_and_outbox(self):
+        edition = self.retry_after_revocation("https://example.org/Beam")
+        self.assertNotIn("https://example.org/Atlas", str(edition))
+
+    def test_revocation_during_call_retries_card_sharing_the_revoked_source_url(self):
+        self.retry_after_revocation("https://example.org/Atlas")
+
+    def retry_after_revocation(self, url):
         from radar.bot import Bot
         from radar.assessments import Assessments
 
-        self.ingest("Beam", source="second")
+        self.ingest("Beam", source="second", source_url=url)
         old = self.api.reply
 
         def revoke(system, user):
@@ -124,8 +131,8 @@ class EditorTest(unittest.TestCase):
         editor.run("news", at=AT, on_saved=bot.on_saved)
         edition, = store.editions("news", at=AT)
         self.assertEqual(edition["assessment_ids"], [remaining["assessment_id"]])
-        self.assertNotIn("https://example.org/Atlas", str(edition))
         self.assertEqual(bot.status(at=AT)["delivery"], {"pending": 1})
+        return edition
 
     def test_independent_assessments_under_builtin_policies(self):
         result = self.run_editor({"tech-news": {"threshold": 7}, "tech-blog": {"threshold": 9}})

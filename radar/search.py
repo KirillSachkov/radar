@@ -68,9 +68,11 @@ class Search:
                     if "ready_at" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}:
                         self.db.execute(f"ALTER TABLE {table} ADD COLUMN ready_at TEXT")
 
-    def _documents(self, project, at, after=0, limit=-1, excluded=(), mode=None, *, pending=False):
+    def _documents(self, project, at, after=0, limit=-1, excluded=(), mode=None, *, pending=False,
+                   through=None):
         params = dict(project=project, after=after, excluded=json.dumps(list(excluded)),
-                      mode=mode, at=cutoff(at), limit=limit)
+                      mode=mode, at=cutoff(at), limit=limit, through=through)
+        upper_bound = "AND v.id<=:through" if through is not None else ""
         unfinished = ""
         if pending:
             params["providers"] = json.dumps([r.url for r in self.models.vectors])
@@ -91,7 +93,7 @@ class Search:
             SELECT v.id, p.source, v.content, m.providers
             FROM versions v CROSS JOIN publications p ON v.publication_id=p.id
             CROSS JOIN model_policy m ON p.source=m.source
-            WHERE m.project=:project AND v.id>:after AND m.can_index=1
+            WHERE m.project=:project AND v.id>:after {upper_bound} AND m.can_index=1
             AND p.source NOT IN (SELECT value FROM json_each(:excluded)) AND (
                 SELECT :mode IS NULL OR b.mode=:mode FROM observations o JOIN batches b ON b.id=o.batch_id
                 WHERE o.version_id=v.id AND rtrim(b.observed_at,'Z')<=:at
@@ -140,8 +142,9 @@ class Search:
                               (project, lane)).fetchone()
         after = row[0] if row else 0
         rows = list(self._documents(project, at, after, size, excluded, lane, pending=True))
-        if not rows and after:
-            rows = list(self._documents(project, at, 0, size, excluded, lane, pending=True))
+        if after and len(rows) < size:
+            rows.extend(self._documents(project, at, 0, size - len(rows), excluded, lane,
+                                        pending=True, through=after))
         return rows
 
     def _postings(self, project, rows, stamp):
