@@ -5,7 +5,7 @@ Use `pipeline` for the order of work. These settings take priority in Radar.
 | Question | Here |
 | --- | --- |
 | Delivery | PR into `main`. See [merge checks](pipeline.json) |
-| Workplace | Dedicated task branch from fresh `origin/main` in the project checkout. Preserve other writers' work |
+| Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main`, for the implementers of a spec `~/Worktrees/radar/<ticket>`. Preserve other writers' work |
 | Checks | `python3 scripts/check.py` (offline, under a second) and `git diff --check origin/main...HEAD` after the task commit |
 | CI | [project-check](../../.github/workflows/check.yml) on push and pull_request. Require green on the latest PR revision and verify main after merge |
 | Verification | `verify-app` with [the local procedure](verify.md) |
@@ -25,4 +25,4 @@ No application is deployed. The checked main branch is the current documentation
 
 ## Clean up
 
-After merge, verify main, switch to main, fast-forward and remove only the merged task branch and its own temporary evidence. Keep another session's branch, files and processes intact.
+After merge, verify main, fast-forward the project checkout when it is on a clean main, and remove only the worktree and branch of this task and its own temporary evidence. Keep another session's branch, files and processes intact.
