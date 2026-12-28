@@ -71,7 +71,8 @@ def copy_database(source, destination, journal=None):
                 replay(archive, journal)
             else:
                 with db:
-                    db.execute("UPDATE installation SET saved=?", (time.time_ns(),))
+                    if not db.execute("UPDATE installation SET saved=? WHERE saved=0", (time.time_ns(),)).rowcount:
+                        raise ValueError("Для новой резервной копии нужен рабочий архив")
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or db.execute(
                     "PRAGMA foreign_key_check").fetchone():
                 raise RuntimeError("Не пройдена проверка целостности")

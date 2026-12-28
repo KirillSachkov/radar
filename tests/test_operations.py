@@ -149,3 +149,19 @@ class Operations(unittest.TestCase):
         run = subprocess.run([sys.executable, "-m", "radar.bot", "--db", self.db, "--project", "news",
                               "--user", "101", "--serve"], env={}, text=True, capture_output=True)
         self.assertIn("Доставка из демонстрации", run.stderr)
+
+    def test_refuse_foreign_journal_and_restamping_a_stale_snapshot(self):
+        first = self.root / "first.db"
+        options = ["--config", "examples/service.json"]
+        self.cli("init", *options)
+        self.cli("backup", "--to", first)
+        self.db = self.root / "pilot2.db"
+        second = self.root / "second.db"
+        self.cli("init", *options)
+        self.cli("backup", "--to", second)
+        self.db = first
+        output = self.root / "restored.db"
+        self.assertNotEqual(self.run_cli("restore", "--to", output, "--journal", second).returncode, 0)
+        self.assertFalse(output.exists())
+        self.assertNotEqual(self.run_cli("backup", "--to", output).returncode, 0)
+        self.assertFalse(output.exists())
