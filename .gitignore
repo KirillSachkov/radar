@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.scratch/
+.evidence/
+.local/
+.venv/
+__pycache__/
+*.pyc
+*.session*
+*.sqlite*
+*.db*
+data/
+.DS_Store
