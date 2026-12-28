@@ -1,0 +1,169 @@
+"""Offline views of reader response. Measurements are never extrapolated."""
+from collections import defaultdict
+import re
+from statistics import median
+
+from . import channels, history
+from .archive import utc
+from .assessments import Assessments
+from .events import Events
+from .feedback import Feedback
+
+
+FORMATS = {"реклама": "реклама", "личное": "личное", "закреп": "закреп",
+           "подборка": "подборка", "навигация": "навигация"}
+METRICS = ("reactions", "forwards")
+GROUPING = "hashtags-1"
+
+
+def _classify(row):
+    tags = re.findall(r"(?<!\w)#(\w+)", row["text"].casefold())
+    topic = next((t for t in tags if t not in FORMATS), None)
+    if not topic:
+        topic = next((term for term in ("редактура", "бизнес", "обучение", "код", "дизайн", "медиа")
+                      if re.search(rf"\b{term}\b", row["text"].casefold())), "без темы")
+    kind = "альбом" if row["album_id"] else ("медиа" if row["media"] else "текст")
+    return topic, next((FORMATS[t] for t in tags if t in FORMATS), kind)
+
+
+def _posts(archive, project, source, at):
+    rows = {r["version_id"]: r for r in archive.observations(project, source=source, at=at)
+            if r["adapter_revision"] == "telegram-export-1"}
+    readings = history.snapshots(archive, project, source, at=at)
+    # First message represents an album. Keep one measurement per age, nearest to target.
+    samples = {}
+    for reading in readings:
+        row = rows[reading["version_id"]]
+        age = reading["age_hours"]
+        target = next((h for h in (1, 24, 72, 168) if age is not None and abs(age - h) <= .5), None)
+        post = row["album_id"] or row["publication_id"]
+        key = post, target
+        order = int(row["external_id"]), abs(age - target) if target else 0
+        if key in samples and samples[key][0] <= order:
+            continue
+        topic, kind = _classify(row)
+        samples[key] = order, dict(source=source, topic=topic, format=kind, period=(row["published_at"] or "")[:7],
+                                   age_hours=target, measured_age=age, url=row["source_url"], text=row["text"][:300],
+                                   published_at=row["published_at"], observed_at=reading["observed_at"],
+                                   version_id=row["version_id"], post=post,
+                                   **{m + "_per_1000": reading[m + "_per_1000"] for m in METRICS})
+    return [p for _, p in samples.values()]
+
+
+def _distribution(posts, field):
+    values = [p[field] for p in posts if p[field] is not None]
+    return dict(count=len(values), median=median(values) if values else None,
+                min=min(values, default=None), max=max(values, default=None))
+
+
+class Audience:
+    def __init__(self, archive, own_source=None):
+        self.archive = archive
+        self.own_source = own_source
+        self.store = Assessments(archive)
+        self.events = Events(archive)
+        self.feedback = Feedback(archive)
+
+    def _history(self, project, at):
+        for source in sorted(channels.selected(self.archive, project, "reference")):
+            yield from _posts(self.archive, project, source, utc(at))
+
+    def groups(self, project, *, at):
+        grouped = defaultdict(list)
+        fields = ("source", "period", "format", "age_hours", "topic")
+        for post in self._history(project, at):
+            grouped[tuple(post[k] for k in fields)].append(post)
+        return [dict(zip(fields, key), revision=GROUPING, size=len(posts), examples=posts[:5],
+                     members=[p["version_id"] for p in posts],
+                     **{m: _distribution(posts, m + "_per_1000") for m in METRICS})
+                for key, posts in grouped.items()]
+
+    def _preferences(self, project, user, job, tags):
+        at = job["cutoff"]
+        if not self.feedback.learning(project, user, at=at):
+            return {}
+        held = channels.excluded(self.archive, project)
+        votes = {}
+        for mark in self.feedback.list(project, user, at=at):
+            old = self.store.get(project, mark["assessment_id"])
+            if (old["profile"] != job["profile"] or old["event_id"] == job["event_id"]
+                    or old["at"].rstrip("Z") >= at.rstrip("Z") or old["source"] in held
+                    or not tags.intersection(t.casefold().lstrip("#") for t in old.get("tags", []))):
+                continue
+            if mark["action"] in ("save", "write", "like", "published"):
+                votes[old["event_id"]] = 1
+            if mark["action"] == "miss" and mark["reason"] == "topic":
+                votes[old["event_id"]] = -1
+        return votes
+
+    def explain(self, project, user, assessment_id):
+        job = self.store.get(project, assessment_id)
+        if not job or job["source"] in channels.excluded(self.archive, project):
+            raise PermissionError("Оценка недоступна")
+        at = job["cutoff"]
+        changes = self.events.timeline(project, at=at)["changes"]
+        same = {e["version_id"] for c in changes if c["event_id"] == job["event_id"]
+                for e in c["evidence"]}
+        tags = {t.casefold().lstrip("#") for t in job.get("tags", [])}
+        tags.add(job["change"]["subject"])
+        tags.discard("")
+        posts = _distinct(self._history(project, at), same)
+        cohorts = defaultdict(list)
+        for post in posts:
+            cohorts[post["source"], post["period"], post["format"], post["age_hours"]].append(post)
+        examples = []
+        signals = defaultdict(list)
+        for (_, _, kind, age), cohort in cohorts.items():
+            if kind in FORMATS:
+                continue
+            distributions = {m: _distribution(cohort, m + "_per_1000") for m in METRICS}
+            for p in cohort:
+                words = {p["topic"], *re.findall(r"\w+", p["text"].casefold())}
+                common = tags & words
+                if not common:
+                    continue
+                ratios = []
+                for metric, dist in distributions.items():
+                    rate = p[metric + "_per_1000"]
+                    if age and dist["count"] >= 10 and dist["median"] and rate is not None:
+                        ratios.append(rate / dist["median"])
+                relative = median(ratios) if len(ratios) == len(METRICS) else None
+                label = "нет сравнения"
+                if relative is not None:
+                    label = "выше медианы" if relative > 1 else "обычный"
+                    source = "own" if p["source"] == self.own_source else "references"
+                    signals[source].append(relative)
+                examples.append(dict(p, group_size=len(cohort), distribution=distributions,
+                                     reason="Общие слова – " + ", ".join(sorted(common)),
+                                     performance=label, relative=relative))
+        enough = any(signals.values())
+        reason = "Отклик относительно медианы своей группы" if enough else "Недостаточно сопоставимых примеров"
+        if not examples:
+            reason = "Нет похожих примеров"
+        votes = self._preferences(project, user, job, tags)
+        return dict(cutoff=at, examples=_representative(examples), owner=sum(votes.values()),
+                    owner_events=votes, reason=reason,
+                    own=median(signals["own"]) if signals["own"] else None,
+                    references=median(signals["references"]) if signals["references"] else None)
+
+
+def _distinct(posts, same):
+    # Prefer a 24h reading. Never use two ages of the same post for a prediction.
+    seen, texts = set(), set()
+    for post in sorted(posts, key=lambda p: (24, 72, 168, 1, None).index(p["age_hours"])):
+        key = post["source"], post["post"]
+        text = " ".join(post["text"].casefold().split())
+        if not text or not post["published_at"] or post["version_id"] in same or key in seen or text in texts:
+            continue
+        seen.add(key)
+        texts.add(text)
+        yield post
+
+
+def _representative(examples):
+    ranked = sorted(examples, key=lambda x: (x["relative"] is not None, x["relative"], x["published_at"]),
+                    reverse=True)
+    ordinary = [x for x in ranked if x["performance"] == "обычный"]
+    if ordinary and ordinary[0] not in ranked[:5]:
+        return ranked[:4] + ordinary[:1]
+    return ranked[:5]
