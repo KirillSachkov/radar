@@ -2,6 +2,8 @@
 import ast
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -80,3 +82,6 @@ if errors:
     raise SystemExit("\n".join(errors))
 print(f"OK: {len(docs)} documents, {len(files)} local skills, {len(requirements)} scenarios, "
       f"{len(handles)} public channels")
+
+subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
+               cwd=ROOT, check=True)
