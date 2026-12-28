@@ -1,5 +1,6 @@
 """Only the worker process imports Horizon. No credentials enter fixture runs."""
-import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
@@ -9,21 +10,46 @@ import time
 import tempfile
 
 from .archive import utc
+from .updates import inspect_source
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN = json.loads((ROOT / "docs/research/upstream.json").read_text())["horizon"]
+PIN = json.loads((ROOT / "radar/horizon.json").read_text())
 BUILDS = Path(os.environ.get("RADAR_HORIZON_ROOT", ROOT / ".local/horizon")).resolve()
 BUILD = BUILDS / PIN["commit"]
 PYTHON = BUILD / ".venv/bin/python"
 WORKER = Path(__file__).with_name("horizon_worker.py")
 
 
-def verify_build():
-    if not PYTHON.is_file() or not (BUILD / ".venv/radar-build.json").is_file():
+_current = ContextVar("horizon_release", default=None)
+
+
+def selected():
+    if pin := _current.get():
+        return pin
+    try:
+        return json.loads((BUILDS / "active.json").read_text())["active"]
+    except FileNotFoundError:
+        return PIN
+
+
+@contextmanager
+def job():
+    """Bind all nested calls and provenance to a single immutable installation."""
+    token = _current.set(selected())
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def verify_build(pin=PIN):
+    root = BUILDS / pin["commit"]
+    manifest = root / ".venv/radar-build.json"
+    if not (root / ".venv/bin/python").is_file() or not manifest.is_file():
         raise RuntimeError("Сначала выполните python3 scripts/build_horizon.py")
-    build = json.loads((BUILD / ".venv/radar-build.json").read_text())
-    lock = hashlib.sha256((BUILD / "uv.lock").read_bytes()).hexdigest()
-    if build["commit"] != PIN["commit"] or build["tag"] != PIN["tag"] or build["lock"] != lock:
+    build = json.loads(manifest.read_text())
+    inspect_source(root, pin)
+    if any(build[key] != pin[key] for key in ("commit", "tag", "lock")):
         raise RuntimeError("Сборка Horizon не соответствует закреплённой версии")
     return build
 
@@ -57,10 +83,10 @@ def _exchange(command, request, broker, **kwargs):
 
 
 def call(operation, *, broker=None, **fields):
-    build = verify_build()
+    build = verify_build(selected())
     request = {"schema": 1, "operation": operation, "fields": fields}
     with tempfile.TemporaryDirectory() as folder:
-        command = [str(PYTHON), "-I", "-B", str(WORKER)]
+        command = [str(BUILDS / build["commit"] / ".venv/bin/python"), "-I", "-B", str(WORKER)]
         kwargs = dict(cwd=folder, env={"HOME": folder}, encoding="utf-8")
         if broker is None:
             result = subprocess.run(command, input=json.dumps(request), capture_output=True,
@@ -79,13 +105,14 @@ def call(operation, *, broker=None, **fields):
     raise RuntimeError("Несовместимый ответ Horizon")
 
 
+@job()
 def rss_packet(*, source, run, url, start, end, body, **options):
     start, end = utc(start), utc(end)
     result = call("rss", url=url, start=start, end=end, body=body, **options)
     return {
         "schema": 1, "source": source, "run": run, "mode": "live",
         "start": start, "end": end, "observed_at": end, "next_cursor": end,
-        "adapter_revision": f"horizon:{PIN['commit']}:rss:1",
+        "adapter_revision": f"horizon:{selected()['commit']}:rss:1",
         **result,
     }
 

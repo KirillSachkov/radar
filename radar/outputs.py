@@ -6,7 +6,7 @@ from pathlib import Path
 from .archive import digest, encode
 from . import output_files
 from .assessments import Assessments
-from .horizon import call
+from .horizon import call, job
 from .output_transport import Broker
 
 
@@ -109,6 +109,7 @@ class Outputs:
             raise ValueError("Неизвестный выход")
         return route, "fixture" if self.receiver is not None else "network"
 
+    @job()
     def deliver(self, key, language, *, failure=False):
         route, access = self._destination()
         allowed = set(route.sources)

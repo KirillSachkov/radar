@@ -3,7 +3,7 @@ import os
 import subprocess
 
 from .archive import utc
-from .horizon import PIN, call
+from .horizon import call, job, selected
 from .source_transport import API, Transport, processor
 
 
@@ -37,12 +37,13 @@ def restriction(config, offline, models):
                 return "unpriced"
 
 
+@job()
 def collect(*, source, run, start, end, config, fixtures=None, models=None, mode="live"):
     start, end = utc(start), utc(end)
     packet = {
         "schema": 1, "source": source, "run": run, "mode": mode,
         "start": start, "end": end, "observed_at": end, "next_cursor": end,
-        "adapter_revision": f"horizon:{PIN['commit']}:sources:1",
+        "adapter_revision": f"horizon:{selected()['commit']}:sources:1",
         "access": "fixture" if fixtures is not None else "network",
     }
     try:

@@ -7,6 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from radar.horizon import BUILD, PIN, PYTHON, verify_build
+from radar.updates import inspect_source
 
 
 def git(*args):
@@ -23,9 +24,15 @@ def build():
             git("remote", "get-url", "origin") != PIN["url"] or
             git("status", "--short", "--untracked-files=no")):
         raise SystemExit("Исходники Horizon отличаются от закреплённой версии")
+    inspect_source(BUILD, PIN)
+    refs = dict(line.split()[::-1] for line in git(
+        "ls-remote", "origin", f"refs/tags/{PIN['tag']}", f"refs/tags/{PIN['tag']}^{{}}").splitlines())
+    tag = "refs/tags/" + PIN["tag"]
+    if refs.get(tag + "^{}", refs.get(tag)) != PIN["commit"]:
+        raise SystemExit("Тег Horizon перенесён или удалён")
     if (BUILD / ".venv/radar-build.json").is_file():
         return verify_build()
-    subprocess.run(["uv", "sync", "--frozen", "--no-editable", "--no-dev", "--python", "3.12.12"],
+    subprocess.run(["uv", "sync", "--locked", "--no-editable", "--no-dev", "--python", "3.12.12"],
                    cwd=BUILD, check=True)
     version = subprocess.check_output([PYTHON, "-I", "-c", "import src; print(src.__version__)"],
                                       text=True).strip()
