@@ -29,22 +29,36 @@ from src.processing.tools import ToolRegistry, ToolResult
 _MEDIUM = (r"(?:видео(?:ролик|обзор|урок|разбор|клип|инструкци|гид|гайд|выпуск|блог)\w*|видео|"
            r"ролик\w*|шортс\w*|рилс\w*|клип\w*|videos?|vlogs?|reels?|shorts|clips?)")
 _PLATFORM = r"(?:youtube|юту[бп]\w*|тикток\w*|tiktok|tik tok)"
-_CREATE = (r"(?:сними(?:те)?|снять|снимем|запиш(?:и(?:те)?|ем)|записать|"
-           r"сдела(?:й(?:те)?|ем|ть)|созда(?:й(?:те)?|дим|ть)|"
-           r"смонтировать|опубликовать|(?:смонтиру|опублику)(?:й(?:те)?|ем)|"
-           r"(?:подготов|выпуст|запил|вылож|посвят)(?:и(?:те)?|им|ить)|подготовьте|"
-           r"shoot(?:ing)?|film(?:ing)?|record(?:ing)?|mak(?:e|ing)|creat(?:e|ing)|"
-           r"produc(?:e|ing)|publish(?:ing)?|upload(?:ing)?|put together|let s do)")
+_DIRECT = (r"(?:сними(?:те)?|снимем|запиш(?:и(?:те)?|ем)|созда(?:й(?:те)?|дим)|"
+           r"(?:сдела|смонтиру|опублику)(?:й(?:те)?|ем)|"
+           r"(?:подготов|выпуст|запил|вылож|посвят)(?:и(?:те)?|им)|подготовьте|let s do)")
+_EN_VERB = r"(?:shoot|film|record|make|create|produce|publish|upload|put together)"
+_CREATE = (r"(?:снять|записать|сделать|создать|смонтировать|опубликовать|"
+           rf"(?:подготов|выпуст|запил|вылож|посвят)ить|{_EN_VERB}|"
+           r"(?:shoot|film|record|mak|creat|produc|publish|upload)ing)")
 _IDEA = r"(?:иде[яюи]|тем[ау]|сценарий|замысел|ideas?|pitch|script|concept|topic)"
 _GAP = r"(?: (?!пост[ауе]?\b|стать[юия]\b|post\b|article\b)\w+){0,6} "
+_TARGET = rf"{_GAP}(?:видео\w*|{_MEDIUM}|{_PLATFORM})\b"
+_INSTRUCTION = re.compile(
+    rf"\b(?:{_DIRECT}|как насчет|how about|what about){_TARGET}"
+    rf"|\b(?:покаж|расскаж)(?:и|ите|ем) (?:в|на){_TARGET}", re.IGNORECASE)
+# A bare English verb can start a command after a comma. Keep coordinated
+# verbs ("edit, record and upload") under the same capability.
+_CLAUSE = re.compile(
+    r"[:–—]|\s-\s|,(?=\s*(?:можно|давайте|предлагаю|мы|we|i|you|let|show|explain)\b)"
+    rf"|,(?=\s*{_EN_VERB}\b(?!\s*(?:,|and\b|or\b)))", re.IGNORECASE)
 _PITCH = re.compile(
-    rf"\b(?:{_CREATE}|{_IDEA}|как насчет|how about|what about){_GAP}(?:видео\w*|{_MEDIUM}|{_PLATFORM})\b"
+    rf"\b(?:{_CREATE}|{_IDEA}){_TARGET}"
     rf"|\b(?:{_MEDIUM}|{_PLATFORM}) (?:{_IDEA}|стоит снять|стоит записать)\b"
     rf"|\b(?:обзор|разбор|сюжет|выпуск|гайд|review|tutorial|walkthrough) (?:для|for) {_PLATFORM}\b"
-    rf"|\b(?:покаж(?:и|ите|ем)|расскаж(?:и|ите|ем)|show|explain) (?:в|на|in|on){_GAP}(?:{_MEDIUM}|{_PLATFORM})\b")
+    rf"|\b(?:show|explain) (?:in|on){_TARGET}",
+    re.IGNORECASE)
+# "Можно" and "can now" alone can introduce a suggestion. Require a
+# named subject or tool noun, preserving case only for candidate names.
+_PRODUCT = r"(?:(?!(?:we|i|you|they|he|she)\b)(?-i:[A-ZА-ЯЁ])\w*|tool|app|приложении|редакторе|сервисе)"
 _CAPABILITY = re.compile(
-    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|в \w+ (?:теперь )?можно|"
-    r"lets|allows?|enables?|users can|can now|ability)(?: \w+){0,3} $")
+    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|lets|allows?|enables?|users can|ability|"
+    rf"в {_PRODUCT} (?:теперь )?можно|{_PRODUCT} can now)(?: \w+){{0,3}} $", re.IGNORECASE)
 
 
 def video_pitch(value):
@@ -54,16 +68,19 @@ def video_pitch(value):
         return any(video_pitch(v) for v in value)
     if not isinstance(value, str):
         return False
-    text = unicodedata.normalize("NFKC", value).casefold().replace("ё", "е")
+    text = unicodedata.normalize("NFKC", value).replace("ё", "е").replace("Ё", "Е")
     text = re.sub(r"[\u200b-\u200f\ufeff*_]", "", text)
     for sentence in re.split(r"[.!?;]", text):
-        # A pitch may span punctuation. Also check each clause independently
-        # so a capability cannot excuse a later instruction.
-        clauses = re.split(r"[,:–—]|\s-\s", sentence)
-        if len(clauses) > 1:
-            clauses.append(sentence)
-        for clause in clauses:
-            words = " ".join(re.findall(r"\w+", clause))
+        # Check commands independently even if an earlier verb takes the
+        # same video as its object. A suggestion can also span punctuation.
+        words = " ".join(re.findall(r"\w+", sentence))
+        if _INSTRUCTION.search(words):
+            return True
+        parts = _CLAUSE.split(sentence)
+        candidates = [words]
+        if len(parts) > 1:
+            candidates.extend(" ".join(re.findall(r"\w+", part)) for part in parts)
+        for words in candidates:
             for match in _PITCH.finditer(words):
                 if not _CAPABILITY.search(words[:match.start()]):
                     return True
