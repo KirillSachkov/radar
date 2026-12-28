@@ -52,6 +52,16 @@ dev = {
     "wayfinder",
 }
 check(dev <= files, f"Missing dev skills: {sorted(dev - files)}")
+# Previously installed Matt Pocock skills outside dev.
+additional = {
+    "ask-matt", "claude-handoff", "ea", "git-guardrails-claude-code",
+    "grill-me", "handoff", "loop-me", "migrate-to-shoehorn",
+    "perfect-docs", "scaffold-exercises", "setup-matt-pocock-skills", "setup-ts-deep-modules",
+    "software-factory", "teach", "to-questionnaire", "triage",
+    "wait-what", "wizard", "writing-beats", "writing-fragments",
+    "writing-shape",
+}
+check(additional <= files, f"Missing existing skills: {sorted(additional - files)}")
 gate = json.loads(read("docs/agents/pipeline.json"))
 check(gate.get("checks") == ["project-check"] and gate.get("base") == "main",
       "Expected project-check on main")
