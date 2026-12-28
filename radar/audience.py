@@ -96,6 +96,33 @@ class Audience:
                 votes[old["event_id"]] = -1
         return votes
 
+    def card(self, project, user, assessment_id):
+        """Add reader context only on authorized display, outside stored editions and prompts."""
+        job = self.store.get(project, assessment_id)
+        if not job or job["source"] in channels.excluded(self.archive, project):
+            raise PermissionError("Оценка недоступна")
+        cards = job.get("cards", {})
+        card = cards.get("ru", next(iter(cards.values()), job["reason"]))
+        if job.get("purpose") != "telegram" or "ru" not in cards:
+            return card
+        result = self.explain(project, user, assessment_id)
+        lines = [result["reason"]]
+        for post in result["examples"][:2]:
+            line = f'{post["published_at"][:10]} · {post["url"]}'
+            if post["relative"] is not None:
+                line += (f' · {post["reactions_per_1000"]:g} реакций и {post["forwards_per_1000"]:g}'
+                         f' пересылок на 1000 просмотров за {post["measured_age"]:g} ч'
+                         f' · группа из {post["group_size"]} постов')
+            lines.append(line)
+        for marker in ("Отклик в этом выпуске не рассчитан", "Недостаточно примеров"):
+            if marker in card:
+                return card.replace(marker, "\n".join(lines))
+        return card + "\n" + "\n".join(lines)
+
+    def compare(self, project, user, **options):
+        from .comparison import compare
+        return compare(self, project, user, **options)
+
     def explain(self, project, user, assessment_id):
         job = self.store.get(project, assessment_id)
         if not job or job["source"] in channels.excluded(self.archive, project):
@@ -136,15 +163,15 @@ class Audience:
                 examples.append(dict(p, group_size=len(cohort), distribution=distributions,
                                      reason="Общие слова – " + ", ".join(sorted(common)),
                                      performance=label, relative=relative))
-        enough = any(signals.values())
+        enough = any(len(s) >= 10 for s in signals.values())
         reason = "Отклик относительно медианы своей группы" if enough else "Недостаточно сопоставимых примеров"
         if not examples:
             reason = "Нет похожих примеров"
         votes = self._preferences(project, user, job, tags)
         return dict(cutoff=at, examples=_representative(examples), owner=sum(votes.values()),
-                    owner_events=votes, reason=reason,
-                    own=median(signals["own"]) if signals["own"] else None,
-                    references=median(signals["references"]) if signals["references"] else None)
+                    owner_events=votes, reason=reason, matches=len(examples),
+                    own=median(signals["own"]) if len(signals["own"]) >= 10 else None,
+                    references=median(signals["references"]) if len(signals["references"]) >= 10 else None)
 
 
 def _distinct(posts, same):

@@ -210,7 +210,8 @@ async def process(request, client):
                 artifact.blocks.append(ContentBlock(id="fact", title="Факт" if lang == "ru" else "Fact",
                                                     content=decision["fact"]))
                 artifact.blocks.append(ContentBlock(id="audience", title="Отклик" if lang == "ru" else "Audience",
-                    content="Недостаточно примеров" if lang == "ru" else "Insufficient examples"))
+                    content="Отклик в этом выпуске не рассчитан" if lang == "ru"
+                    else "Audience response was not calculated for this edition"))
             decision["incomplete"][lang] = list(dict.fromkeys(missing))
             if missing:
                 label = "Неполно" if lang == "ru" else "Incomplete"

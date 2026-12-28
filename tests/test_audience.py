@@ -59,6 +59,7 @@ class AudienceTests(unittest.TestCase):
         config = json.loads(Path("examples/editor.json").read_text())
         config["profiles"] = {"telegram": config["profiles"]["telegram"]}
         config["digest"] = {"max_items": 5}
+        config["profiles"]["telegram"]["topic_dedup"] = False
         return Editor(self.archive, models, config)
 
     def test_examples_are_distinct_and_known_at_the_decision(self):
@@ -69,6 +70,12 @@ class AudienceTests(unittest.TestCase):
         self.add([post(3, reactions=500), post(11, text="#редактура будущее")], observed=LATER)
         self.add([post(1, text="#редактура контроль")], channel=3, control=True)
         args = "pilot", "reader", item["assessment_id"]
+        self.assertIn("Отклик в этом выпуске не рассчитан", item["cards"]["ru"])
+        card = self.report.card(*args)
+        self.assertIn("https://t.me/example1/10", card)
+        self.assertIn("10 реакций", card)
+        self.assertIn("2026-03-03", card)
+        self.assertNotIn("не рассчитан", card)
         report = self.report.explain(*args)
         self.assertEqual(report["cutoff"], AT)
         self.assertEqual(len(report["examples"]), 5)
@@ -84,6 +91,7 @@ class AudienceTests(unittest.TestCase):
         self.assertIn("Недостаточно", short["reason"])
         self.archive.revoke("pilot", "telegram:1")
         self.assertFalse(self.report.explain(*args)["examples"])
+        self.assertNotIn("t.me/example1", self.report.card(*args))
         with self.assertRaises(PermissionError):
             self.report.explain("other", *args[1:])
 
@@ -111,3 +119,31 @@ class AudienceTests(unittest.TestCase):
         self.assertFalse(self.report.explain("pilot", "guest", query[-1])["owner"])
         fb.set_learning("pilot", "reader", False, at=AT, key="9")
         self.assertEqual(self.report.explain(*query)["owner"], 0)
+
+    def test_equal_limit_replay_scores_only_shown_candidates_on_future_outcomes(self):
+        editor = self.editor()
+        self.archive.ingest(dict(schema=1, source="demo:video", run="same", mode="live", observed_at=AT,
+                                 adapter_revision="demo:1", items=[dict(external_id="second", primary=True,
+                                 text="Вышел Beam", published_at=AT, source_url="https://example.org/2")]))
+        result = editor.run("pilot", at=AT)
+        atlas, beam = result["editions"][0]["assessment_ids"]
+        query = dict(start=DAY, at=LATER, profile="telegram", limit=1, shown=[atlas, beam])
+        base = self.report.compare("pilot", "reader", **query)
+        self.assertEqual(base["days"][0]["orders"]["references"], [atlas])
+        self.add([post(i, text=f"#beam задача {i}", reactions=50, forwards=10) for i in range(1, 11)]
+                 + [post(i, text=f"#медиа задача {i}", reactions=5) for i in range(11, 31)])
+        before = self.report.compare("pilot", "reader", **query)
+        self.report.feedback.record("pilot", "reader", beam, "write", key="1", at=LATER)
+        after = self.report.compare("pilot", "reader", **query)
+        self.assertEqual(before["days"], after["days"])
+        day, = after["days"]
+        self.assertEqual(day["orders"], dict(baseline=[atlas], topic=[beam], own=[beam], references=[beam]))
+        self.assertEqual(after["outcomes"]["baseline"]["write"], 0)
+        self.assertEqual(after["outcomes"]["own"]["write"], 1)
+        self.assertEqual(after["shown"]["count"], 2)
+        self.assertEqual(after["choice"], "baseline")
+        self.assertEqual(self.report.store.list("pilot", at=LATER)[1], result["assessments"][1])
+        self.report.feedback.record("pilot", "reader", beam, "write", key="2", at=LATER, undo=True)
+        undone = self.report.compare("pilot", "reader", **query)
+        self.assertEqual(undone["outcomes"]["own"]["write"], 0)
+        self.assertEqual(undone["days"], after["days"])
