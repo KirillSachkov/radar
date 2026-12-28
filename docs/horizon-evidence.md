@@ -28,6 +28,7 @@
 | ID | Режим и вход | Офлайн | Тест | Живая проверка требует |
 |---|---|---|---|---|
 | H11 | RSS, два ID, один URL | После объединения на копиях видны оба ID | [test_native_url_groups_retain_trace_to_independent_originals](../tests/test_horizon.py) | Ленты |
+| H11 | Два источника с одним адресом в редакторе | Для группы видны два исходных ID, два изменения и решение split. Обе карточки остались в выпуске | [test_editor_records_upstream_group_and_preserves_distinct_changes](../tests/test_editor.py) | Имитатор модели |
 | H11 | Два окна с пересечением | Отчёт и повтор без удвоения | [test_two_windows_and_offline_read_after_restart](../tests/test_horizon.py) | Ленты |
 | H12 | tech-news, tech-blog, finance-news, ai-creator, flightsim-news | Пять независимых решений по Atlas | [test_bilingual_edition_preserves_profile_order_and_disappears_on_revoke](../tests/test_editor.py) | API и лимит |
 | H12 | Свой science, auto, default_profile | Классификация внутри разрешённых профилей и запасной профиль | [test_auto_routes_only_inside_the_source_catalog_and_falls_back](../tests/test_editor.py) | API и лимит |
