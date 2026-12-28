@@ -75,24 +75,31 @@ class EditorTest(unittest.TestCase):
                 reader.ingest(dict(schema=1, mode="live", source="feed", run="one",
                                    observed_at=AT, adapter_revision="seed",
                                    items=[dict(external_id="a", text="Atlas outage")]))
+                reader.grant("news", "second")
+                reader.ingest(dict(schema=1, mode="live", source="second", run="one",
+                                   observed_at=AT, adapter_revision="seed",
+                                   items=[dict(external_id="b", text="Beam outage")]))
                 editor = Editor(reader, models, {"profiles": {"tech-news": {}}})
                 writer.db.execute("PRAGMA busy_timeout=1")
                 completed = []
 
                 def during_scan():
-                    if not completed:
+                    if len(completed) < 30:
                         try:
-                            writer.revoke("news", "feed")
+                            if not completed:
+                                writer.revoke("news", "feed")
+                            else:
+                                writer.grant("other", f"input-{len(completed)}")
                         except sqlite3.OperationalError as exc:
                             completed.append(str(exc))
                         else:
-                            completed.append("revoked")
+                            completed.append("committed")
                     return 0
 
                 reader.db.set_progress_handler(during_scan, 5000)
                 result = editor.run("news", at=AT)
-                self.assertEqual(completed, ["revoked"])
-                self.assertEqual(result["assessments"], [])
+                self.assertEqual(completed[0], "committed")
+                self.assertEqual([a["source"] for a in result["assessments"]], ["second"])
 
     def test_revocation_during_call_retries_unrelated_card_with_edition_and_outbox(self):
         from radar.bot import Bot

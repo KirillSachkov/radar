@@ -1,12 +1,11 @@
 """Profile decisions over a single authorized replay. No collection or delivery."""
 import json
 import re
-import sqlite3
 
 from .archive import digest, utc
 from .assessments import Assessments
 from .events import Events, group_trace
-from .channels import excluded
+from .channels import excluded, subscriptions
 from .horizon import call, job, selected
 
 
@@ -40,7 +39,15 @@ class Editor:
             raise ValueError("Укажите языки выпуска")
         self.config = config
 
-    def _plan(self, project, at, mode):
+    def _scope(self, project):
+        db = self.archive.db
+        grants = {r[0] for r in db.execute("SELECT source FROM grants WHERE project=?", (project,))}
+        # Erasures are append-only. A changed journal requires a fresh replay.
+        erased = db.execute("SELECT max(rowid) FROM erased").fetchone()[0]
+        edits = {r[0] for r in db.execute("SELECT id FROM event_edits WHERE project=?", (project,))}
+        return grants, erased, edits, subscriptions(self.archive, project)
+
+    def _plan(self, project, at, mode, changes):
         config, models = self.config, self.models
         routes = [(r.url, r.model, r.temperature, r.max_tokens) for r in models.text]
         shared = [selected()["commit"], routes, {k: v for k, v in config.items() if k != "profiles"}]
@@ -52,7 +59,7 @@ class Editor:
             raise ValueError("Неверный режим")
         jobs = {}
         self.originals = {}
-        for change in self.events.pending(project, at=at, mode=mode, assessed=set()):
+        for change in changes:
             primary = next(i for i in change["evidence"] if i["version_id"] == change["version_id"])
             routes = {p: gate(change, primary["source"], rules)
                       for p, rules in self.config["profiles"].items()}
@@ -93,7 +100,8 @@ class Editor:
         db = self.archive.db
         db.execute("BEGIN")
         try:
-            jobs = self._plan(project, utc(at), mode)
+            changes = self.events.pending(project, at=at, mode=mode, assessed=set())
+            jobs = self._plan(project, utc(at), mode, changes)
             count = sum(j["status"] == "pending" for j in jobs.values())
         finally:
             db.rollback()
@@ -109,17 +117,21 @@ class Editor:
     def run(self, project, *, at, mode="live", on_saved=None):
         at = utc(at)
         db = self.archive.db
-        # WAL readers do not block collection. A competing commit makes the snapshot
-        # unsuitable for writing decisions, so replay grants and evidence before retry.
-        for attempt in range(3):
-            try:
-                with db:
-                    db.execute("BEGIN")
-                    jobs = self._plan(project, at, mode)
+        # Replay an immutable batch without holding a writer lock. New observations
+        # belong to the next pass. Revocations, deletions and edits invalidate this one.
+        for _ in range(3):
+            with db:
+                db.execute("BEGIN")
+                scope = self._scope(project)
+                changes = self.events.pending(project, at=at, mode=mode, assessed=set())
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if scope != self._scope(project):
+                    continue
+                jobs = self._plan(project, at, mode, changes)
                 break
-            except sqlite3.OperationalError as exc:
-                if attempt == 2 or "database is locked" not in str(exc):
-                    raise
+        else:
+            raise RuntimeError("За время отбора изменились права или история событий")
 
         history_inputs = {}
 
