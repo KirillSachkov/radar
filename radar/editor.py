@@ -6,7 +6,7 @@ from .archive import digest, utc
 from .assessments import Assessments
 from .events import Events
 from .channels import excluded
-from .horizon import PIN, call
+from .horizon import call, job, selected
 
 
 def gate(change, source, settings):
@@ -38,13 +38,15 @@ class Editor:
                 or any(not re.fullmatch("[a-z]{2}", lang) for lang in languages)):
             raise ValueError("Укажите языки выпуска")
         self.config = config
+
+    def _plan(self, project, at, mode):
+        config, models = self.config, self.models
         routes = [(r.url, r.model, r.temperature, r.max_tokens) for r in models.text]
-        shared = [PIN["commit"], routes, {k: v for k, v in config.items() if k != "profiles"}]
+        shared = [selected()["commit"], routes, {k: v for k, v in config.items() if k != "profiles"}]
         self.revision = digest([shared, config["profiles"]])
         self.revisions = {name: digest([shared, name, {k: v for k, v in rules.items() if k != "budget"}])
                           for name, rules in config["profiles"].items()}
 
-    def _plan(self, project, at, mode):
         if mode not in {"live", "archive"}:
             raise ValueError("Неверный режим")
         jobs = {}
@@ -75,6 +77,7 @@ class Editor:
                     jobs[key] = job
         return jobs
 
+    @job()
     def estimate(self, project, *, at, mode="live"):
         """Conservative request envelope for one pass, without committing jobs."""
         db = self.archive.db
@@ -92,6 +95,7 @@ class Editor:
                     web_requests=count * 3 if self.config.get("web") else 0,
                     remaining=usage["remaining"], shared_remaining=usage["shared_remaining"])
 
+    @job()
     def run(self, project, *, at, mode="live", on_saved=None):
         at = utc(at)
         db = self.archive.db

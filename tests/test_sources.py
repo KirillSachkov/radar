@@ -189,7 +189,7 @@ class Sources(unittest.TestCase):
         for kind, settings, reason in [
             ("github", {"type": "trending", "enabled": False}, "one_target_required"),
             ("ossinsight", {}, "retired_ossinsight"),
-            ("mastodon", {}, "invalid_source"),
+            ("unknown_service", {}, "invalid_source"),
             ("telegram", {"channels": [{"channel": "one"}, {"channel": "two"}]}, "one_target_required"),
         ]:
             with self.subTest(kind=kind):
