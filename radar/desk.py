@@ -369,7 +369,7 @@ class Desk:
         lines = [json.loads(row[0]) for row in self.db.execute("""
             SELECT snapshot FROM assessments WHERE project=? AND at>=? AND at<=? AND status='rejected'
             AND json_extract(snapshot,'$.stage')='line'""", (self.project, start, utc(at).rstrip("Z")))]
-        return sorted(self.since(at, timedelta(days=14), "selected") + lines, key=lambda job: job["at"])[-120:]
+        return sorted(self.since(at, timedelta(days=14), "selected") + lines, key=lambda job: job["at"])[-160:]
 
     def choose(self, jobs, at, limit, calls):
         past = self.sent(at)
@@ -411,7 +411,12 @@ class Desk:
         more = []
         for row in rows(answer, "more"):
             if len(more) < MORE and said(row.get("title"), 140) and (key := pick(row.get("n"))):
-                more.append([key, said(row["title"], 140)])
+                job = jobs[row["n"]-1]
+                before = not job["item"].get("prices") and known.get(job["source_url"])
+                if before:
+                    repeats[key] = past[before-1]["assessment_id"]
+                else:
+                    more.append([key, said(row["title"], 140)])
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200)
@@ -584,7 +589,7 @@ class Desk:
             self.db.execute("UPDATE desk_slots SET attempts=attempts+1 WHERE project=? AND slot=?", (self.project, slot))
             for job in new:
                 self._finish(job, weighed=True)
-        past, calls = self.sent(at)[-30:], []
+        past, calls = self.sent(at)[-60:], []
         prompt = "Записи:\n" + listed(pending, past) + prior(past, at)
         try:
             answer = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls)

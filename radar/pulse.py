@@ -247,8 +247,9 @@ class Pulse:
             event = self.desk.store.get(self.project, idea["event"])
             if not event:
                 continue
-            url = event["card"]["url"] if event.get("card") else self.desk.read(event["source_url"])["url"]
-            if not event.get("card") and idea["link"] and (page := self.desk.read(idea["link"]))["text"]:
+            card = event["card"] if event["status"] == "selected" else None
+            url = card["url"] if card else self.desk.read(event["source_url"])["url"]
+            if not card and idea["link"] and (page := self.desk.read(idea["link"]))["text"]:
                 url = page["url"]
             key = digest([self.project, slot, idea["event"]])
             change = dict(deepcopy(event["change"]), change_id=key, event_id=key, summary=idea["title"], first_seen_at=at)

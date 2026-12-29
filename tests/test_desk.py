@@ -356,6 +356,10 @@ class DeskTests(Stand):
         asked = [user for stage, _, user in self.model.prompts if stage == "choice"]
         self.assertIn("Beam заговорил", asked[1].partition("Уже приходило")[2])
         self.assertIn("Beam для голоса", next(user for stage, _, user in reversed(self.model.prompts) if stage == "ideas"))
+        self.feed("feed:a", at("19:00"), "Опять Atlas 2")          # the address of the first card
+        self.model.garbage["choice"] = json.dumps(dict(stories=[], more=[dict(n=1, title="Atlas строкой")]))
+        self.tick(at("10:00", 30))
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive опять", at("10:05", 30))["text"])
 
     def test_a_withdrawn_source_removes_its_line_and_the_order_survives_a_restart(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
