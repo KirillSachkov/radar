@@ -4,11 +4,12 @@ What an agent decides by when a task leaves a choice open. An agent proposes a c
 
 ## Goal
 
-The owner has a second news bot in Telegram, built on Radar: by itself and every day it sends what interests them, beside the running ai-news-bot, and they can tell which of the two they like better. The full list is in [the goal](https://github.com/KirillSachkov/radar/issues/26).
+Radar is the owner's only news bot. By itself and at once it sends everything current about AI and technology, one message for one story, with an occasion for a post or a video where there is one. Agreed with the owner 29.12.2026, the full list is in [the goal](https://github.com/KirillSachkov/radar/issues/26).
 
-- **Reached when:** every line of that Issue is proved with real news, and the bot has run by itself on the server.
-- **Must not get worse:** ai-news-bot goes on untouched; the money for models stays within the limit the owner named; nothing is sent to anyone but the owner.
-- **Outside for now:** publishing to a channel, a web version, other projects as readers, following new versions of Horizon.
+- **Reached when:** a week of the live stream has passed with no story sent twice and no loud story missed, and the daily check against the channels shows it.
+- **Must not get worse:** the stream never falls silent, also when the money for the day runs low; that money stays within the limit the owner named; nothing is sent to anyone but the owner.
+- **The owner does nothing by hand:** no settings, no required marks. A wish comes in plain words, and an agent changes the rules.
+- **Outside for now:** digests, a ceiling on messages a day, publishing to a channel, a web version, other projects as readers, following new versions of Horizon, reading X directly until the measured delay shows what it would give.
 
 ## Principles
 

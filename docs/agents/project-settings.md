@@ -37,7 +37,7 @@ Two services on the owner's server beside ai-news-bot: `radar-collect` (feeds, m
 - **Data:** a daily copy in `/var/lib/radar/backup`, the last five are kept, and one more before each release. [Restore](../operations.md) into a new file.
 - One process per token: never run `radar.bot --serve` with the bot's token elsewhere.
 
-The running ai-news-bot, its data and settings are never changed from here.
+The running ai-news-bot, its data and settings stay untouched until [the step that turns it off](https://github.com/KirillSachkov/radar/issues/26): the owner decided 29.12.2026 to stop it on the day the stream goes live and to keep its database and code as an archive.
 
 ## Clean up
 
