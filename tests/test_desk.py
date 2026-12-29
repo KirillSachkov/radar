@@ -1,0 +1,276 @@
+"""The unattended digest from feeds to the owner's chat. The model, the pages and Telegram are recorded."""
+import json
+import re
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from radar import Archive, article, service
+from radar.desk import Desk
+from radar.models import Models, Route
+from radar.reader import Reader
+
+USER, PROJECT, URL = 123456, "news", "https://models.example/v1"
+MSK = timezone(timedelta(hours=3))
+
+
+def at(clock, day=29):
+    hour, minute = map(int, clock.split(":"))
+    return datetime(2026, 12, day, hour, minute, tzinfo=MSK).isoformat()
+
+
+class Model:
+    """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
+    def __init__(self):
+        self.prompts, self.fail = [], None
+
+    def stages(self):
+        return [stage for stage, _, _ in self.prompts]
+
+    def __call__(self, route, body):
+        system, user = (m["content"] for m in body["messages"])
+        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else "card"
+        self.prompts.append((stage, system, user))
+        if self.fail == stage:
+            raise TimeoutError
+        lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
+        if stage == "triage":
+            answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
+                                      why="не его тема" if "Рецепт" in t else "по теме") for n, t in lines])
+        elif stage == "choice":
+            atlas = [int(n) for n, t in lines if "Atlas" in t]
+            beam = [int(n) for n, t in lines if "Beam" in t]
+            past = re.findall(r"^(p\d+)\. \S+ (.*)$", user, re.M)
+            known = next((p for p, title in past if "Atlas" in title), None)
+            stories = [dict(main=beam[0], also=[], kind="tool", score=7, title="Вышел Beam", why="пригодится")] if beam else []
+            if atlas and not known:
+                stories.insert(0, dict(main=atlas[0], also=atlas[1:], kind="news", score=9,
+                                       title="Вышел Atlas 2", why="касается работы"))
+            answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known else [], left=[])
+        else:
+            title = re.search(r"Событие: (.*)", user)[1]
+            answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", link=1)
+        return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
+                    usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
+
+
+class Wire:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, method, payload):
+        self.calls.append((method, payload))
+        return dict(message_id=len(self.calls)) if method == "sendMessage" else True
+
+    def sent(self):
+        return [payload for method, payload in self.calls if method == "sendMessage"]
+
+
+class DeskTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "radar.db"
+        self.model, self.wire, self.now = Model(), Wire(), None
+        self.pages = {}
+        self.restart()
+
+    def restart(self):
+        if hasattr(self, "archive"):
+            self.archive.db.close()
+        self.archive = Archive(self.path)
+        self.addCleanup(self.archive.db.close)
+        self.bot = Reader(self.archive, PROJECT, USER, self.wire)
+        clock = lambda: datetime.fromisoformat(self.now).timestamp()
+        self.models = Models(self.archive, text=[Route(URL, "m", "k", 1, 1)], transport=self.model, clock=clock)
+        self.bot.models = self.models
+        if not self.archive.db.execute("SELECT 1 FROM model_limits").fetchone():
+            self.models.budgets(10**12, {PROJECT: 10**12}, daily=100_000_000)
+        self.desk = Desk(self.archive, PROJECT, USER, reader=self.models, editor=self.models, interests="Любит Atlas",
+                         read=lambda url: self.pages.get(url, dict(url=url, text="Текст страницы", links=[])))
+
+    def feed(self, source, when, *titles):
+        self.archive.grant(PROJECT, source)
+        self.models.allow(PROJECT, source, providers=[URL])
+        self.archive.ingest(dict(schema=1, mode="live", source=source, run=when, adapter_revision="t:1", observed_at=when,
+                                 compact=True, items=[dict(external_id=t, title=t, text="", published_at=when,
+                                                           source_url=f"https://{source.partition(':')[2]}.example/{len(t)}")
+                                                      for t in titles]))
+
+    def tick(self, when):
+        self.now = when
+        report = service.desk_step(self.desk, self.bot, when)
+        self.bot.tick(at=when)
+        return report
+
+    def command(self, text, when, *, callback=None, sender=USER, message=None):
+        self.now = when
+        message = dict(message or {}, chat=dict(id=USER, type="private"), text=text)
+        message["from"] = {"id": sender}
+        update = dict(message=message)
+        if callback:
+            update = dict(callback_query={"id": callback, "data": text, "from": {"id": sender}, "message": message})
+        self.bot.handle(update, at=when)
+        return self.wire.calls[-1][1]
+
+    def test_a_day_becomes_silent_cards_once_and_repeats_are_joined(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
+        self.feed("feed:b", at("08:05"), "Atlas 2 is out", "Beam для голоса")
+        self.tick(at("09:00"))
+        self.assertEqual((self.wire.sent(), self.model.stages()), ([], ["triage"]))
+        self.tick(at("10:01"))
+        first, second = self.wire.sent()
+        self.assertTrue(first["disable_notification"])
+        self.assertIn("<b>Вышел Atlas 2</b>", first["text"])
+        self.assertIn("&lt;вдвое&gt;", first["text"])
+        self.assertIn('href="https://a.example/13">a.example</a> · 29 декабря, 08:00 · ещё публикаций: 1', first["text"])
+        self.assertIn("Как применить", second["text"])
+        self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
+        self.restart()
+        self.tick(at("10:02"))
+        self.tick(at("12:00"))
+        self.assertEqual((len(self.wire.sent()), len(self.model.prompts)), (2, 4))
+        # The same event from another source in the evening is recognised by what was sent.
+        self.feed("feed:c", at("15:00"), "Atlas 2 released, says vendor")
+        self.tick(at("18:01"))
+        self.assertEqual(len(self.wire.sent()), 2)
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive says vendor", at("18:05"))["text"])
+
+    def test_a_break_in_the_middle_neither_pays_nor_chooses_twice(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+        original, seen = self.desk.write, []
+
+        def dies(story, *args):
+            seen.append(story)
+            if len(seen) == 2:
+                raise KeyboardInterrupt
+            return original(story, *args)
+
+        self.desk.write = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.tick(at("10:00"))
+        self.assertEqual(self.model.stages(), ["triage", "choice", "card"])
+        self.restart()
+        self.tick(at("10:06"))
+        self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
+        self.assertEqual(len(self.wire.sent()), 2)
+
+    def test_silent_provider_is_asked_rarely_and_the_digest_comes_late(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("09:00"))
+        self.model.fail = "choice"
+        for minute in range(12):
+            self.tick(at(f"10:{minute:02}"))
+        self.assertEqual(self.model.stages().count("choice"), 3)
+        self.assertIn("собирается", self.command("/settings", at("10:12"))["text"])
+        self.model.fail = None
+        self.tick(at("10:16"))
+        self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+
+    def test_daily_limit_stops_the_models_until_midnight_and_collection_goes_on(self):
+        self.models.budgets(10**12, {PROJECT: 10**12}, daily=1_500_000)
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("09:00"))
+        self.assertEqual(self.tick(at("10:00"))["stopped"], "budget")
+        self.assertEqual(self.model.stages(), ["triage"])
+        text = self.command("/settings", at("10:01"))["text"]
+        self.assertIn("Модели сегодня: 1,50 ₽ из 1,50 ₽", text)
+        self.assertIn("лимит почти исчерпан", text)
+        self.feed("feed:a", at("23:30"), "Beam для голоса")
+        self.assertEqual(self.archive.reports(PROJECT)[-1]["accepted"], 1)
+        self.tick(at("09:00", 30))
+        self.assertEqual(self.model.stages(), ["triage", "triage"])
+
+    def test_late_start_still_delivers_and_a_missed_day_does_not_flood(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("12:30"))
+        self.assertEqual(len(self.wire.sent()), 1)
+        self.feed("feed:a", at("17:00"), "Beam для голоса")
+        self.tick(at("21:30"))
+        self.assertEqual(len(self.wire.sent()), 1)
+
+    def test_marks_change_the_card_in_place_and_reach_the_next_choice(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        card, = self.wire.sent()
+        self.assertTrue(all(len(b["callback_data"].encode()) <= 64
+                            for row in card["reply_markup"]["inline_keyboard"] for b in row))
+        like, miss = card["reply_markup"]["inline_keyboard"][0]
+        self.command(miss["callback_data"], at("10:05"), callback="x", sender=USER + 1, message=dict(message_id=1))
+        self.assertEqual(len(self.wire.calls), 1)
+        self.command(miss["callback_data"], at("10:05"), callback="1", message=dict(message_id=1))
+        method, edit = self.wire.calls[-1]
+        self.assertEqual((method, edit["message_id"]), ("editMessageReplyMarkup", 1))
+        marked = edit["reply_markup"]["inline_keyboard"][0][1]
+        self.assertEqual(marked["text"], "✓ Мимо")
+        self.assertEqual(len(self.wire.sent()), 1)
+        self.feed("feed:a", at("11:00"), "Beam для голоса")
+        self.tick(at("12:00"))
+        self.assertIn("– мимо: Вышел Atlas 2", self.model.prompts[-1][1])
+        self.command(marked["callback_data"], at("12:01"), callback="2", message=dict(message_id=1))
+        self.assertEqual(self.bot.feedback.list(PROJECT, str(USER), at=at("12:02")), [])
+
+    def test_a_refusal_is_explained(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
+        self.tick(at("10:00"))
+        self.assertIn("2 из 10: не его тема", self.command("/archive", at("10:05"))["text"])
+        found = self.command("/archive пирога", at("10:05"))
+        key = found["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        self.assertIn("Не прошла первый разбор", self.command(key, at("10:06"), callback="1")["text"])
+        self.assertIn("в источниках не было", self.command("/archive жираф", at("10:07"))["text"])
+
+    def test_link_comes_only_from_the_pages(self):
+        page = "https://a.example/13"
+        self.pages[page] = dict(url=page, text="Подробности", links=["https://vendor.example/atlas", "https://dead.example/x"])
+        self.pages["https://dead.example/x"] = dict(url="https://dead.example/x", text="", links=[])
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("09:00"))
+        job, = self.desk.since(at("09:01"), status="pending")
+        story = dict(main=job["assessment_id"], also=[], title="Atlas", why="")
+        for number, expected in ((2, "https://vendor.example/atlas"), (3, page), (9, page), ("https://evil.example", page)):
+            with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", link=number)):
+                card = self.desk.write(story, [job], {page: self.pages[page]}, at("09:01"), [])
+            self.assertEqual(card["url"], expected)
+
+
+class ArticleTests(unittest.TestCase):
+    def test_a_redirect_into_the_private_network_is_not_followed(self):
+        hops = []
+
+        def answer(request, host, address, timeout, limit):
+            hops.append(host)
+            return 302, {"location": "https://127.0.0.1/secret"}, b""
+
+        with patch.object(article, "https", answer), patch(
+                "radar.source_transport.addresses_for", lambda host, deadline: ["93.184.216.34"]):
+            self.assertEqual(article.read("https://news.example/a")["text"], "")
+        self.assertEqual(hops, ["news.example"])
+
+    def test_text_without_menus_and_outgoing_links(self):
+        body = """<meta property="og:description" content="Кратко"><nav><p>Меню сайта, которое не нужно в карточке</p></nav>
+        <p>Компания открыла доступ к новой модели для всех.</p><script>bad()</script>
+        <div><a href="https://vendor.example/post">Источник</a></div>""".encode()
+        with patch.object(article, "https", lambda *a: (200, {"content-type": "text/html; charset=utf-8"}, body)), patch(
+                "radar.source_transport.addresses_for", lambda host, deadline: ["93.184.216.34"]):
+            page = article.read("https://news.example/a")
+        self.assertEqual(page["text"], "Кратко\nКомпания открыла доступ к новой модели для всех.")
+        self.assertEqual(page["links"], ["https://vendor.example/post"])
+
+
+class InstallationTests(unittest.TestCase):
+    def test_the_shipped_configuration_collects_every_listed_feed(self):
+        with patch.dict("os.environ", RADAR_OWNER=str(USER)), Archive(":memory:") as archive:
+            folder = Path("config")
+            settings = service.expand(service.read(folder / "radar.json"), folder)
+            service.apply(archive, settings, new=True)
+            inputs = service.schedule_feeds(service.Scheduler(archive), settings, {})
+            self.assertGreater(len(inputs), 80)
+            self.assertEqual(Models(archive).today()["limit"], 100_000_000)
+            self.assertTrue(Reader(archive, PROJECT, USER, None).authorized(PROJECT, USER))
+            self.assertFalse(Reader(archive, PROJECT, USER, None).authorized(PROJECT, USER + 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

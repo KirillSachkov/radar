@@ -13,11 +13,14 @@ from .search import Search
 from .archive import digest, encode, utc
 from .audience import Audience
 from .bot import Bot
+from .delivery import schedule as current_slot
+from .desk import Desk
 from .events import moment
 from .horizon import selected
 from .editor import Editor, search_gateway
 from .editor_demo import fixture
 from .models import Models, Route
+from .reader import Reader
 from .monitor import configure, once, emit, serve, timestamp
 from .scheduler import Scheduler, iso
 
@@ -34,8 +37,36 @@ def profiles(folder, options):
     return config
 
 
+def expand(settings, folder):
+    """A project of the desk names a file of feeds. Its sources and rights follow from that file."""
+    from . import day
+
+    for options in settings["projects"].values():
+        if "recipient_env" in options:
+            options["recipient"] = int(os.environ[options.pop("recipient_env")])
+        if "feeds" not in options:
+            continue
+        entries = [e for e in read(folder / options["feeds"])["sources"] if not day.refusal(e)]
+        urls = sorted({r["url"] for stage in ("reader", "editor") for r in options["desk"][stage]})
+        options["entries"] = {"feed:" + e["name"]: e for e in entries}
+        if len(options["entries"]) != len(entries):
+            raise ValueError("Имена источников повторяются")
+        options["sources"] = {name: dict(providers=urls) for name in options["entries"]}
+    return settings
+
+
+def schedule_feeds(queue, settings, inputs):
+    for options in settings["projects"].values():
+        for name, entry in options.get("entries", {}).items():
+            # Feeds publish late, so each pass looks back. An unattended source is retried forever.
+            queue.schedule(name, interval=entry.get("interval", options.get("feed_interval", 1800)),
+                           overlap=36 * 3600, attempts=1_000_000)
+            inputs[name, "live"] = dict(entry=entry)
+    return inputs
+
+
 def policies(settings):
-    return {"shared": settings["shared"], "projects": {
+    return {"shared": settings["shared"], "daily": settings.get("daily"), "projects": {
         name: {k: options.get(k) for k in ("sources", "budget", "recipient", "similarity", "vectors")}
         for name, options in settings["projects"].items()}}
 
@@ -65,7 +96,8 @@ def apply(archive, settings, *, new):
     for name, source in sorted(managed):
         archive.grant(name, source)
         models.allow(name, source, **projects[name]["sources"][source])
-    models.budgets(settings["shared"], {name: p["budget"] for name, p in projects.items()})
+    models.budgets(settings["shared"], {name: p["budget"] for name, p in projects.items()},
+                   daily=settings.get("daily"))
     with db:
         db.execute("DELETE FROM bot_recipients")
         db.executemany("INSERT INTO bot_recipients VALUES (?,?)", recipients)
@@ -141,6 +173,7 @@ def daily(archive, project, options, config, at):
 def status(archive, path):
     db = archive.db
     models = Models(archive)
+    today = models.today()
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     projects = {}
 
@@ -152,12 +185,49 @@ def status(archive, path):
     for name, in db.execute("SELECT DISTINCT project FROM grants"):
         projects[name] = dict(usage=models.usage(name), assessments=counts("assessments", name),
                               delivery=counts("bot_delivery", name))
-    return dict(projects=projects, targets=Scheduler(archive).health(), horizon=selected()["commit"],
+    return dict(today=today, projects=projects, targets=Scheduler(archive).health(), horizon=selected()["commit"],
                 free_bytes=shutil.disk_usage(path.parent).free, schema=db.execute("PRAGMA user_version").fetchone()[0],
                 quarantine=db.execute("SELECT count(*) FROM quarantine").fetchone()[0])
 
 
+def desk(archive, name, options, folder, **replace):
+    def models(stage):
+        routes = [Route(key=os.environ[r["key_env"]], **{k: v for k, v in r.items() if k != "key_env"})
+                  for r in options["desk"][stage]]
+        return Models(archive, text=routes)
+
+    return Desk(archive, name, options["recipient"], reader=models("reader"), editor=models("editor"),
+                interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
+
+
+def desk_step(editor, bot, at):
+    """Review what came and edit the digest when its time has come. A pause also stops the spending on digests."""
+    row = bot._settings()
+    settings = json.loads(row["settings"])
+    slot = None if row["paused"] else current_slot(settings, moment(at).astimezone(bot.zone()))[0]
+    return editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
+
+
+def desk_consumer(path, name, options, folder):
+    def run(stop):
+        with Archive(path) as archive:
+            editor, bot = desk(archive, name, options, folder), Reader(archive, name, options["recipient"], None)
+            while not stop.is_set():
+                try:
+                    report = desk_step(editor, bot, iso(time.time()))
+                except Exception as exc:
+                    # Collection must go on. The type is enough to find the place, the text may quote a source.
+                    emit(dict(event="desk_error", project=name, kind=type(exc).__name__))
+                else:
+                    if any(report.values()):
+                        emit(dict(event="desk", project=name, **report))
+                stop.wait(options.get("interval", 60))
+    return run
+
+
 def consumer(path, name, options, folder, offline):
+    if "desk" in options:
+        return desk_consumer(path, name, options, folder)
     interval = options.get("interval", 60)
     if type(interval) is not int or interval < 1:
         raise ValueError("Нужен положительный интервал редактора")
@@ -210,7 +280,8 @@ def execute(archive, args):
         raise ValueError("Проверьте права и лимиты перед явным применением настроек")
     at = utc(args.at) if args.at else iso(time.time())
     queue = Scheduler(archive, clock=(lambda: timestamp(at)) if args.at else time.time)
-    inputs = configure(queue, folder / settings["monitor"], [])
+    inputs = configure(queue, folder / settings["monitor"], []) if settings.get("monitor") else {}
+    schedule_feeds(queue, settings, inputs)
     if offline and any(isinstance(v, dict) and v.get("fixtures") is None for v in inputs.values()):
         raise ValueError("Нет записи ответа для автономной проверки")
     if args.command == "run":
@@ -218,7 +289,8 @@ def execute(archive, args):
                      for name, options in settings["projects"].items()]
         return serve(args.db, inputs, queue, consumers=consumers)
     once(queue, inputs)
-    return {name: publish_preview(archive, name, options, folder, offline, at)
+    return {name: desk_step(desk(archive, name, options, folder), Reader(archive, name, options["recipient"], None), at)
+            if "desk" in options else publish_preview(archive, name, options, folder, offline, at)
             for name, options in settings["projects"].items()}
 
 
@@ -245,6 +317,7 @@ def main():
             parser.error("Укажите fixture=true для демонстрации или fixture=false с --external")
         if not args.settings.get("projects"):
             parser.error("Нет проектов")
+        expand(args.settings, args.config.parent)
     if args.at and (args.command != "once" or args.external):
         parser.error("Управляемые часы доступны только в автономном режиме once")
     if args.command == "init":

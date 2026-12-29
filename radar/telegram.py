@@ -20,7 +20,7 @@ class Telegram:
         self.retry_at = 0
 
     def __call__(self, method, payload):
-        if method not in ("getUpdates", "sendMessage", "answerCallbackQuery"):
+        if method not in ("getUpdates", "sendMessage", "answerCallbackQuery", "editMessageReplyMarkup"):
             raise ValueError("Недопустимый метод")
         if time.monotonic() < self.retry_at:
             raise Rejected

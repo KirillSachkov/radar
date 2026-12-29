@@ -1,5 +1,6 @@
 """External model calls for trusted processing stages. No client-supplied prompts."""
 from dataclasses import dataclass, field
+from datetime import datetime
 from email.utils import parsedate_to_datetime
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -7,8 +8,12 @@ import math
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from .archive import digest, encode, utc
+
+# The owner's day: the daily limit starts again at midnight here.
+ZONE = ZoneInfo("Europe/Moscow")
 
 
 @dataclass(frozen=True)
@@ -24,6 +29,7 @@ class Route:
     parallelism: int = 2
     delay: float = 0
     dimensions: int = 0
+    options: dict = field(default_factory=dict)
 
     def __post_init__(self):
         parts = urlsplit(self.url)
@@ -94,6 +100,10 @@ def metering(data, route):
     if (not all(type(n) is int and 0 <= n < 2**31 for n in (prompt, output, total))
             or total != prompt+output):
         raise ValueError
+    # A reseller names the sum it charged. With prices per token in millionths of a ruble it is exact.
+    charged = usage.get("cost_rub")
+    if type(charged) in (int, float) and math.isfinite(charged) and charged >= 0:
+        return math.ceil(charged * 1e6), total
     return prompt*route.input_price + output*(route.output_price or 0), total
 
 
@@ -130,7 +140,8 @@ def vector_body(route, text):
 
 
 class Models:
-    def __init__(self, archive, *, text=(), vectors=(), transport=None):
+    def __init__(self, archive, *, text=(), vectors=(), transport=None, clock=time.time):
+        self.clock = clock
         self.db = archive.db
         self.db.executescript(Path(__file__).with_suffix(".sql").read_text())
         self.text = tuple(text)
@@ -151,10 +162,11 @@ class Models:
             self.db.execute("DELETE FROM model_policy WHERE project=? AND source=?", (project, source))
             self.db.execute("INSERT INTO model_policy VALUES (?,?,?,?)", values)
 
-    def budgets(self, shared, projects):
+    def budgets(self, shared, projects, *, daily=None):
         with self.db:
+            self.db.execute("DELETE FROM model_limits WHERE scope='daily'")
             self.db.execute("UPDATE model_limits SET ceiling=0")
-            for scope, limit in [("shared", shared), *(("project:"+p, v) for p, v in projects.items())]:
+            for scope, limit in [("shared", shared), ("daily", daily), *(("project:"+p, v) for p, v in projects.items())]:
                 if limit is None:
                     continue
                 if type(limit) is not int or not 0 <= limit < 2**63:
@@ -195,7 +207,7 @@ class Models:
                     {"role": "user", "content": user_prompt}]
         request = digest([project, messages, stage, versions, at, profile, context])
         def payload(route):
-            body = {"model": route.model, "messages": messages, "max_tokens": route.max_tokens}
+            body = {**route.options, "model": route.model, "messages": messages, "max_tokens": route.max_tokens}
             setting = temperature if temperature is not None else route.temperature
             if setting is not None:
                 body["temperature"] = setting
@@ -314,6 +326,18 @@ class Models:
         return {"remaining": remaining("project:"+project), "shared_remaining": remaining("shared"),
                 "stages": stages, "held": sum(row["held"] for row in stages)}
 
+    def _day(self):
+        return datetime.fromtimestamp(self.clock(), ZONE).date().isoformat()
+
+    def today(self):
+        """Money of the whole installation since midnight. An open call counts in full."""
+        stages = {row[0]: row[1] for row in self.db.execute("""
+            SELECT stage,sum(coalesce(cost,amount)) FROM model_calls JOIN model_days USING(id)
+            WHERE day=? GROUP BY stage ORDER BY stage""", (self._day(),))}
+        row = self.db.execute("SELECT ceiling FROM model_limits WHERE scope='daily'").fetchone()
+        spent = sum(stages.values())
+        return dict(stages=stages, spent=spent, limit=row and row[0], left=row and row[0]-spent)
+
     def reserve(self, project, source, *, provider, stage, mode, amount, request_id):
         """For fixed-price source processors. Only a 'reserved' result permits one call."""
         with self.db:
@@ -353,10 +377,13 @@ class Models:
             (*scopes, amount)).fetchone()[0]
         if count != 2:
             return {"status": "budget"}
+        if (left := self.today()["left"]) is not None and left < amount:
+            return {"status": "budget"}
         self.db.execute("UPDATE model_limits SET used=used+? WHERE scope IN (?,?)", (amount, *scopes))
         call = self.db.execute("""
             INSERT INTO model_calls(project, provider, stage, mode, amount, request)
             VALUES (?,?,?,?,?,?)""", (project, provider, stage, mode, amount, request))
+        self.db.execute("INSERT INTO model_days VALUES (?,?)", (call.lastrowid, self._day()))
         if profile:
             self.db.execute("INSERT INTO model_profile_calls VALUES (?,?,?)", (call.lastrowid, project, profile))
         if route:

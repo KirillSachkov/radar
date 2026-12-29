@@ -1,0 +1,30 @@
+[Unit]
+Description=Radar: collects news and edits the digests
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=radar
+Group=radar
+WorkingDirectory=/opt/radar/current
+Environment=RADAR_HORIZON_ROOT=/opt/radar/horizon PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/radar/collect.env
+ExecStart=/usr/bin/python3 -m radar.service --db /var/lib/radar/radar.db run --config config/radar.json --external
+Restart=always
+RestartSec=30
+TimeoutStopSec=150
+Nice=5
+MemoryMax=900M
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/radar
+
+[Install]
+WantedBy=multi-user.target

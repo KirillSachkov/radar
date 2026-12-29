@@ -45,6 +45,10 @@ def schedule(options, now):
 
 
 class Delivery:
+    grace = timedelta(minutes=5)     # how late a planned digest may still start
+    late = 60                        # seconds after the slot a card may still join it
+    max_age = timedelta(days=1)      # since the event was first seen
+
     def __init__(self, archive, project, user_id, transport, *, authorized=None, **settings):
         if not project or type(user_id) is not int or user_id < 1:
             raise ValueError("Нужны проект и ID пользователя")
@@ -120,6 +124,12 @@ class Delivery:
     def hidden(self):
         return contaminated(self.archive, self.project)
 
+    def changes(self, rows, at):
+        """The events behind the queue as they are known now."""
+        held = excluded(self.archive, self.project, role="news")
+        return {c["change_id"]: c for c in self.events.timeline(
+            self.project, at=at, exclude_sources=held)["changes"]}
+
     def _cards(self, key):
         hidden = self.hidden()
         return [json.loads(row[0]) for row in self.db.execute("""
@@ -169,8 +179,8 @@ class Delivery:
             slot, _ = schedule(settings, now)
             if current["paused"] or quiet(settings, now):
                 return
-            if not row["urgent"] and (not slot or now-slot >= timedelta(minutes=5)
-                                      or row["queued"] > slot.timestamp()+60):
+            if not row["urgent"] and (not slot or now-slot >= self.grace
+                                      or row["queued"] > slot.timestamp()+self.late):
                 return
             cards = self._cards(row["id"])
             if not change:
@@ -180,7 +190,7 @@ class Delivery:
                 status = "awaiting_assessment"
             elif ("superseded_by" in change or change["mode"] != "live" or
                   (row["urgent"] and not change["urgent"]) or
-                  moment(at)-moment(change["first_seen_at"]) > timedelta(days=1)):
+                  moment(at)-moment(change["first_seen_at"]) > self.max_age):
                 status = "expired"
             elif not self._left(settings, now, row["urgent"]):
                 status = "quota"
@@ -218,16 +228,14 @@ class Delivery:
         if current["paused"] or quiet(settings, now):
             return
         slot, _ = schedule(settings, now)
-        due = slot is not None and now-slot < timedelta(minutes=5)
+        due = slot is not None and now-slot < self.grace
         rows = self.db.execute("""
             SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND status='pending'
             AND queued<=? AND (urgent OR ?) ORDER BY urgent DESC,id""",
             (*self.scope, now.timestamp(), due)).fetchall()
         if not rows:
             return
-        held = excluded(self.archive, self.project, role="news")
-        changes = {c["change_id"]: c for c in self.events.timeline(
-            self.project, at=at, exclude_sources=held)["changes"]}
+        changes = self.changes(rows, at)
         for row in rows:
             if not self.authorized(*self.scope):
                 return

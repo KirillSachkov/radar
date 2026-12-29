@@ -236,6 +236,9 @@ class Archive:
             """, (*version, encode(content)))
         version_id = self.db.execute("""
             SELECT id FROM versions WHERE publication_id=? AND digest=?""", version).fetchone()[0]
+        if packet.get("compact") and not inserted.rowcount:
+            # A list read again every half hour repeats itself. The batch report still counts the item.
+            return "unchanged"
         self.db.execute("""
             INSERT OR IGNORE INTO observations(batch_id,version_id,details) VALUES (?,?,?)
             """, (batch_id, version_id, encode(details)))

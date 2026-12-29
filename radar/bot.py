@@ -236,6 +236,7 @@ def main():
     parser.add_argument("--user", type=int)
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--own-source")
+    parser.add_argument("--desk", action="store_true", help="Чат подборок, которые собирает radar.desk")
     args = parser.parse_args()
     if args.demo:
         from .bot_demo import demonstrate
@@ -258,7 +259,10 @@ def main():
             if state["fixture"] or state["saved"] or not state["policy"]:
                 parser.error("Доставка из демонстрации, копии или непроверенной установки запрещена")
         transport = Telegram(os.environ.get("RADAR_BOT_TOKEN", "")) if args.serve else None
-        bot = Bot(archive, args.project, args.user, transport, own_source=args.own_source, **settings)
+        kind = Bot
+        if args.desk:
+            from .reader import Reader as kind
+        bot = kind(archive, args.project, args.user, transport, own_source=args.own_source, **settings)
         if not bot.authorized(*bot.scope):
             parser.error("Получатель не разрешён")
         if args.reconcile is not None:

@@ -1,0 +1,58 @@
+{
+  "fixture": false,
+  "shared": 36500000000,
+  "daily": 100000000,
+  "projects": {
+    "news": {
+      "recipient_env": "RADAR_OWNER",
+      "feeds": "sources.json",
+      "feed_interval": 1800,
+      "budget": 36500000000,
+      "desk": {
+        "interests": "interests.md",
+        "reader": [
+          {
+            "url": "https://api.aitunnel.ru/v1",
+            "model": "deepseek-v4.1-flash",
+            "key_env": "AITUNNEL_API_KEY",
+            "input_price": 36,
+            "output_price": 48,
+            "max_tokens": 6000,
+            "timeout": 120,
+            "options": {
+              "response_format": {
+                "type": "json_object"
+              },
+              "reasoning": {
+                "enabled": false
+              },
+              "temperature": 0
+            }
+          }
+        ],
+        "editor": [
+          {
+            "url": "https://api.aitunnel.ru/v1",
+            "model": "claude-sonnet-5.6",
+            "key_env": "AITUNNEL_API_KEY",
+            "input_price": 400,
+            "output_price": 2000,
+            "max_tokens": 8000,
+            "timeout": 240,
+            "options": {}
+          },
+          {
+            "url": "https://api.aitunnel.ru/v1",
+            "model": "claude-haiku-5.5",
+            "key_env": "AITUNNEL_API_KEY",
+            "input_price": 20,
+            "output_price": 100,
+            "max_tokens": 12000,
+            "timeout": 240,
+            "options": {}
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=Radar: a daily copy of the archive
+
+[Service]
+Type=oneshot
+User=radar
+Group=radar
+UMask=0077
+WorkingDirectory=/opt/radar/current
+Environment=RADAR_HORIZON_ROOT=/opt/radar/horizon
+ExecStart=/bin/sh -c 'python3 -m radar.service --db /var/lib/radar/radar.db backup --to /var/lib/radar/backup/$$(date +%%Y%%m%%d-%%H%%M%%S).db'
+ExecStart=/bin/sh -c 'ls -1t /var/lib/radar/backup/*.db | tail -n +6 | xargs -r rm --'
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/radar

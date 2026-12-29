@@ -32,14 +32,14 @@ def replay(archive, latest):
             for row in rows:
                 archive.revoke(row[0], row[1])
     Assessments(archive)
-    for name in ("delivery", "outputs"):
+    for name in ("delivery", "outputs", "desk"):
         db.executescript(Path(__file__).with_name(name+".sql").read_text())
     with db:
         if "api_clients" in old:
             db.execute("DELETE FROM api_clients")
         # These ledgers contain no publication bodies. Keep paid reservations and send keys,
         # even when the publication itself postdates the restored snapshot.
-        logs = ("model_limits", "model_calls", "model_profile_calls", "model_delay", "model_slots",
+        logs = ("model_limits", "model_calls", "model_days", "model_profile_calls", "model_delay", "model_slots", "desk_slots",
                 "output_log", "output_claims", "output_readers", "bot_settings", "bot_delivery")
         for table in reversed(logs):
             db.execute(f"DELETE FROM main.{table}")

@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS model_calls (
 CREATE UNIQUE INDEX IF NOT EXISTS unsettled ON model_calls(project,request) WHERE cost IS NULL;
 CREATE INDEX IF NOT EXISTS by_stage ON model_calls(project,stage,mode);
 
+-- The owner's calendar day of a call, for the daily limit.
+CREATE TABLE IF NOT EXISTS model_days (
+    id INTEGER PRIMARY KEY REFERENCES model_calls, day TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spending_by_day ON model_days(day);
+
 CREATE TABLE IF NOT EXISTS model_delay (
     provider TEXT PRIMARY KEY, earliest REAL NOT NULL
 );
