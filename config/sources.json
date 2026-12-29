@@ -125,6 +125,8 @@
   {"name": "telegram_denissexy", "type": "telegram_web", "channel": "denissexy", "interval": 90},
   {"name": "telegram_blognot", "type": "telegram_web", "channel": "blognot", "interval": 90},
   {"name": "telegram_soloainews", "type": "telegram_web", "channel": "soloainews", "interval": 90},
+  {"name": "telegram_reeendy", "type": "telegram_web", "channel": "reeendy"},
   {"name": "telegram_evgenypantela", "type": "telegram_web", "channel": "EvgenyPantela"},
-  {"name": "own_channel", "type": "telegram_web", "channel": "sachkov_blog", "role": "own"}
+  {"name": "own_channel", "type": "telegram_web", "channel": "sachkov_blog", "role": "own"},
+  {"name": "own_videos", "type": "rss", "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCH4y98schLUbmd-1znY2pMg", "limit": 15, "role": "own"}
 ]}

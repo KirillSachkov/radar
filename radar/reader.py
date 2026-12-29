@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import utc
 from .bot import Bot
+from .buzz import Buzz, loud, told
 from .delivery import Later, Rejected
 from .events import moment
 from .pulse import Pulse, solid, times
@@ -28,6 +29,7 @@ STATES = {"failure": "не ответил", "blocked": "закрыл досту�
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
 LATE = 1800         # seconds after which an unsent message comes without its sound
+HEARD = 2 * 86400   # seconds after which a card no longer follows the channels
 PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
 
 
@@ -50,6 +52,7 @@ def anchor(url, label):
 class Reader(Bot):
     stream = True
     max_age = timedelta(days=2)
+    listened = None
 
     def hidden(self):
         return set()
@@ -71,6 +74,38 @@ class Reader(Bot):
                                WHERE json_extract(snapshot,'$.profile')='ideas')""", self.scope)
         if self.authorized(*self.scope) and self.settle(at):
             super().tick(at=at)
+            self.listen(at)
+
+    def listen(self, at):
+        """Channels write after the news has come. The card itself then tells why the story is loud, without a new message."""
+        if self.listened and moment(at) - self.listened < timedelta(minutes=1) or self._settings()["paused"]:
+            return
+        self.listened = moment(at)
+        view = Buzz(self.db, self.project).look(at)
+        for row in self.db.execute("""SELECT id,message_id FROM bot_delivery WHERE project=? AND recipient=? AND status='sent'
+                                      AND message_id>0 AND attempted>=? ORDER BY id""",
+                                   (*self.scope, moment(at).timestamp() - HEARD)).fetchall():
+            job = next(iter(self._cards(row["id"])), None)
+            if not job or job["profile"] != "desk" or "card" not in job:
+                continue
+            voices = view.about([job.get("event")], {job["assessment_id"]})
+            if not loud(voices) or len(voices["channels"]) <= len(job["card"].get("buzz", {}).get("channels", ())):
+                continue
+            job["card"]["buzz"] = voices
+            message = self.message([job], at=at)
+            try:
+                self.transport("editMessageText", {name: message[name] for name in message if name in (
+                    "chat_id", "text", "parse_mode", "reply_markup", "link_preview_options", "disable_web_page_preview")}
+                    | dict(message_id=row["message_id"]))
+            except Later:
+                return
+            except Rejected:
+                pass                # Deleted or too old: asking again changes nothing
+            except OSError:
+                return
+            with self.db:
+                self.db.execute("UPDATE assessments SET snapshot=json_set(snapshot,'$.card.buzz',json(?)) WHERE assessment_id=?",
+                                (json.dumps(voices, ensure_ascii=False), job["assessment_id"]))
 
     def settle(self, at):
         """Find out whether a card without an answer has reached the chat: neither lost nor sent twice.
@@ -242,6 +277,10 @@ class Reader(Bot):
         lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
         if card.get("try"):
             lines.append(f'<b>Как проверить:</b> {escape(card["try"])}')
+        if card.get("buzz"):
+            lines.append(f'<b>Почему шумят:</b> {escape(card["stir"].rstrip(" .") + ". " if card.get("stir") else "")}{escape(told(card["buzz"]))}')
+        if card.get("angle"):
+            lines.append(f'<b>{"Для видео" if card["angle"]["for"] == "video" else "Для поста"}:</b> {escape(card["angle"]["text"])}')
         if card.get("doubt"):
             lines.append(f'<b>Не подтверждено:</b> {escape(card["doubt"])}')
         if card.get("similar"):

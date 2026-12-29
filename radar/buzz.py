@@ -1,0 +1,128 @@
+"""How loud a story is: which public channels wrote about it and how their readers answered.
+
+The first reading names the event of every publication with a short key. Two keys are compared by their words,
+and a rare word weighs more, so the same event is found whatever language a post is in."""
+from collections import Counter, defaultdict
+from datetime import timedelta
+from math import log
+from pathlib import Path
+import re
+from statistics import median
+
+from .archive import utc
+from .events import moment
+
+PERIOD = timedelta(days=30)
+YOUNG = timedelta(hours=36)     # a younger post is still collecting its views
+NORM = 5                        # posts a channel needs before its usual response is known
+SAME = .65                      # likeness of two keys that name one event
+SPAN = timedelta(days=3)        # posts of one story lie this close to now
+LOUD = 3                        # channels that make a story loud
+LIVELY = 1.5                    # or two of them, when readers answered one this much stronger than usual
+
+
+def times(value):
+    return f"×{value:.1f}".replace(".", ",")
+
+
+def norms(posts):
+    """The usual response of one channel, unknown while it has few posts."""
+    return {name: median(post[name] for post in posts) for name in ("views", "reactions")} if len(posts) >= NORM else None
+
+
+def shares(post, norm):
+    """The response of a post against the usual one of its channel: views and reactions weigh the same."""
+    found = [min(10, post[name] / norm[name]) for name in norm if norm[name]] if norm else []
+    return sum(found) / len(found) if found else None
+
+
+def usual(db, project, at):
+    """The usual response of every channel, without the text of its posts."""
+    channels = defaultdict(list)
+    for row in db.execute("""
+            SELECT c.* FROM channel_posts c JOIN grants g ON g.source=c.source AND g.project=?
+            WHERE c.published_at>=? AND c.published_at<=? AND julianday(c.seen_at)-julianday(c.published_at)>=?""",
+            (project, utc((moment(at) - PERIOD).isoformat()), utc(at), YOUNG / timedelta(days=1))):
+        channels[row["source"]].append(row)
+    return {source: norms(posts) for source, posts in channels.items()}
+
+
+def key(value):
+    """The name of an event as the model gave it, or nothing."""
+    words = re.findall(r"[a-z0-9]+", str(value or "").casefold())
+    return "-".join(words)[:80] if len(words) > 1 else None
+
+
+def loud(found):
+    return len(found["channels"]) >= LOUD or len(found["channels"]) > 1 and found["times"] >= LIVELY
+
+
+def count(number):
+    few = number % 10 in (2, 3, 4) and number % 100 not in (12, 13, 14)
+    return f"{number} канал" + ("" if number % 10 == 1 and number % 100 != 11 else "а" if few else "ов")
+
+
+def told(found):
+    """The numbers for a person. Nothing here comes from a model."""
+    names, more = found["channels"][:3], len(found["channels"]) - 3
+    text = f'Об этом {"пишет" if len(found["channels"]) == 1 else "пишут"} {count(len(found["channels"]))}: {", ".join(names)}' + (f" и ещё {more}" if more > 0 else "")
+    if found["times"] >= LIVELY:
+        text += f'. Отклик у «{found["top"]}» – {times(found["times"])} к обычному'
+    return text + "."
+
+
+class Buzz:
+    def __init__(self, db, project):
+        self.db, self.project = db, project
+        for name in ("pulse.sql", "buzz.sql"):
+            db.executescript(Path(__file__).with_name(name).read_text())
+
+    def note(self, job, post):
+        """Inside the transaction that keeps the verdict."""
+        if job.get("event"):
+            self.db.execute("INSERT OR IGNORE INTO desk_events VALUES (?,?,?,?,?,?,?)", (
+                job["assessment_id"], self.project, job["source"], utc(job["change"]["event_at"]), job["event"],
+                job["item"].get("channel") if job["item"].get("post") else None, post))
+
+    def look(self, at):
+        return View(self, at)
+
+
+class View:
+    """The channels at one moment. Cheap to ask about many stories."""
+    def __init__(self, buzz, at):
+        start = utc((moment(at) - PERIOD).isoformat())
+        rows = buzz.db.execute("SELECT event FROM desk_events WHERE project=? AND at>=? AND at<=?",
+                               (buzz.project, start, utc(at))).fetchall()
+        self.total = len({row[0] for row in rows})
+        self.often = Counter(word for event in {row[0] for row in rows} for word in set(event.split("-")))
+        normal = usual(buzz.db, buzz.project, at)
+        self.posts = []
+        for row in buzz.db.execute("""
+                SELECT e.*,c.views,c.reactions,json_extract(a.snapshot,'$.merged_into') AS story
+                FROM desk_events e JOIN grants g ON g.source=e.source AND g.project=e.project
+                JOIN assessments a USING(assessment_id)
+                LEFT JOIN channel_posts c ON c.source=e.source AND c.post=e.post
+                WHERE e.project=? AND e.channel IS NOT NULL AND e.at>=? AND e.at<=? ORDER BY e.at""",
+                (buzz.project, utc((moment(at) - SPAN).isoformat()), utc(at))):
+            # A fresh post is still collecting its views, so its response can only be understated.
+            answer = shares(row, normal.get(row["source"])) if row["views"] is not None else None
+            self.posts.append(dict(row, times=answer or 0))
+
+    def alike(self, one, other):
+        if one == other:
+            return True
+        one, other = set(one.split("-")), set(other.split("-"))
+        weight = lambda words: sum(log(1 + (self.total or 1) / self.often.get(word, 1)) for word in words)
+        return 2 * weight(one & other) / (weight(one) + weight(other)) >= SAME
+
+    def about(self, events, stories=()):
+        """Channels that wrote about any of these events or were joined with these stories by the editor."""
+        best, names = defaultdict(float), {}
+        for post in self.posts:
+            if (post["assessment_id"] in stories or post["story"] in stories
+                    or any(self.alike(post["event"], event) for event in events if event)):
+                names.setdefault(post["source"], post["channel"])
+                best[post["source"]] = max(best[post["source"]], post["times"])
+        top = max(best, key=best.get, default=None)
+        return dict(channels=list(names.values()), times=round(best[top], 1) if top else 0, top=names.get(top))

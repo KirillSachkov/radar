@@ -17,6 +17,8 @@
 | [CodeCamp](https://t.me/codecamp) | открытые инструменты | 20 | 2 | [2026-12-27 · 12126](https://t.me/codecamp/12126) |
 | [e/acc](https://t.me/cryptoEssay) | авторский взгляд на исследования | 19 | 1 | [2026-12-21 · 3426](https://t.me/cryptoEssay/3426) |
 | [AI for Devs](https://t.me/ai_for_devs) | инструменты разработчика | 13 | 2 | [2026-12-27 · 822](https://t.me/ai_for_devs/822) |
+| [Rendy](https://t.me/reeendy) | нейросети в видео и моушн-дизайне | 20 | 0 | [2026-12-28 · 40](https://t.me/reeendy/40) |
+| [Slop Inside](https://t.me/soloainews) | курьёзы, скиллы, релизы | 20 | 4 | [2026-12-28 · 47](https://t.me/soloainews/47) |
 
 ## Прежние ориентиры вне скриншотов
 

@@ -28,6 +28,7 @@ class Model:
     def __init__(self):
         self.prompts, self.fail, self.garbage, self.mark, self.routes = [], None, {}, {}, []
         self.poison = {}                        # a word that makes every answer of a stage useless
+        self.events = {}                        # the event a headline tells about, by a word of it
         self.story, self.page = {}, {}          # what the editor adds to a story and the writer to a card
 
     def stages(self):
@@ -49,8 +50,8 @@ class Model:
                         usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
         lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
         if stage == "triage":
-            answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
-                                      why="не его тема" if "Рецепт" in t else "по теме", **self.mark) for n, t in lines])
+            answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2, why="не его тема" if "Рецепт" in t else "по теме")
+                                 | self.mark | next((e for word, e in self.events.items() if word in t), {}) for n, t in lines])
         elif stage == "topics":
             answer = dict(items=[dict(n=int(n), topic="инструменты и сервисы" if "инструмент" in t else "происшествия и безопасность",
                                       form="новость") for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M)])
