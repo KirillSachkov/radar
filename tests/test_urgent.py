@@ -74,7 +74,7 @@ class UrgentTests(Stand):
     def test_unanswered_cards_end_the_checks_of_the_day_too(self):
         self.command("/urgent 5", at("11:00"))
         self.model.urgent, self.model.fail = dict(self.story, also=[]), "card"
-        for hour in (12, 13, 14):
+        for hour in (14, 15, 16):
             self.feed("feed:a", at(f"{hour}:00"), f"Atlas ломается, часть {'я' * hour}")
             for minute in (12, 24, 50):
                 self.tick(at(f"{hour}:{minute}"))
