@@ -13,8 +13,7 @@ from .search import Search
 from .archive import digest, encode, utc
 from .audience import Audience
 from .bot import Bot
-from .delivery import quiet, schedule as current_slot
-from .desk import GRACE, Desk, Paused
+from .desk import Desk, Paused
 from .events import moment
 from .horizon import selected
 from .editor import Editor, search_gateway
@@ -48,7 +47,7 @@ def expand(settings, folder):
         if "feeds" not in options:
             continue
         entries = [e for e in read(folder / options["feeds"])["sources"] if not day.refusal(e)]
-        urls = sorted({r["url"] for stage in ("reader", "editor") for r in options["desk"][stage]})
+        urls = sorted({r["url"] for stage in ("reader", "editor", "writer") for r in options["desk"][stage]})
         options["entries"] = {"feed:" + e["name"]: e for e in entries}
         if len(options["entries"]) != len(entries):
             raise ValueError("Имена источников повторяются")
@@ -186,6 +185,8 @@ def status(archive, path):
     for name, in db.execute("SELECT DISTINCT project FROM grants"):
         projects[name] = dict(usage=models.usage(name), assessments=counts("assessments", name),
                               delivery=counts("bot_delivery", name))
+        if "desk_slots" in tables and (row := db.execute("SELECT recipient FROM bot_recipients WHERE project=?", (name,)).fetchone()):
+            projects[name]["delays"] = Reader(archive, name, row[0], None).delays(iso(time.time()))
     return dict(today=today, projects=projects, targets=Scheduler(archive).health(), horizon=selected()["commit"],
                 free_bytes=shutil.disk_usage(path.parent).free, schema=db.execute("PRAGMA user_version").fetchone()[0],
                 quarantine=db.execute("SELECT count(*) FROM quarantine").fetchone()[0])
@@ -198,57 +199,29 @@ def desk(archive, name, options, folder, **replace):
         return Models(archive, text=routes)
 
     return Desk(archive, name, options["recipient"], reader=models("reader"), editor=models("editor"),
+                writer=models("writer"),
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
 
 
-def urgent_now(bot, settings, row, at, hold):
-    """A message out of turn makes sense when it can be sent at once and no digest is near."""
-    now = moment(at).astimezone(bot.zone())
-    upcoming = current_slot(settings, now)[1]
-    return (not hold and not row["paused"] and not quiet(settings, now) and bot.urgent_room(settings, now) > 0
-            and (upcoming is None or upcoming - now > timedelta(minutes=40)))
-
-
-def desk_step(editor, bot, at, *, hold=False, ideas=2):
-    """Review what came and edit the digest when its time has come. A pause also stops the spending on digests."""
-    row = bot._settings()
-    settings = json.loads(row["settings"])
-    slot = None if row["paused"] or hold else current_slot(settings, moment(at).astimezone(bot.zone()))[0]
-    report = editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
+def desk_step(editor, bot, at):
+    """Read what came and send what is worth it. A pause also stops the spending on cards."""
+    report = editor.step(at, paused=bool(bot._settings()["paused"]), on_saved=bot.on_saved)
     if editor.idle_until:
         return report
-    if urgent_now(bot, settings, row, at, hold):
-        try:
-            report["urgent"] = editor.alarm(at, bot.on_saved)
-        except Paused as stop:
-            report["urgent"] = str(stop)
-    pulse = Pulse(editor)
-    done = slot and editor.slot(utc(slot.isoformat()))
     try:
-        if done and done["state"] == "done" and moment(at) - slot < GRACE:
-            # The first digest of a day brings the ideas for its posts.
-            found = pulse.step(at, slot.date().isoformat(), limit=ideas, on_saved=bot.on_saved)
-            report["ideas"] = found and len(found)
-    except Paused as stop:
-        report["ideas"] = str(stop)
-    try:
-        report["sorted"] = pulse.sort(at)
+        report["sorted"] = Pulse(editor).sort(at)
     except Paused as stop:
         report["sorted"] = str(stop)
     return report
-
-
-WARMUP = 300    # after a start the feeds are read first, then a digest may use up its slot
 
 
 def desk_consumer(path, name, options, folder):
     def run(stop):
         with Archive(path) as archive:
             editor, bot = desk(archive, name, options, folder), Reader(archive, name, options["recipient"], None)
-            started = time.monotonic()
             while not stop.is_set():
                 try:
-                    report = desk_step(editor, bot, iso(time.time()), hold=time.monotonic() - started < WARMUP)
+                    report = desk_step(editor, bot, iso(time.time()))
                 except Exception as exc:
                     editor.rest(iso(time.time()))
                     # Collection must go on. The type is enough to find the place, the text may quote a source.
@@ -322,7 +295,7 @@ def execute(archive, args):
     if args.command == "run":
         consumers = [consumer(args.db, name, options, folder, offline)
                      for name, options in settings["projects"].items()]
-        return serve(args.db, inputs, queue, consumers=consumers)
+        return serve(args.db, inputs, queue, consumers=consumers, lanes=settings.get("lanes", 2))
     once(queue, inputs)
     return {name: desk_step(desk(archive, name, options, folder), Reader(archive, name, options["recipient"], None), at)
             if "desk" in options else publish_preview(archive, name, options, folder, offline, at)

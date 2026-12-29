@@ -38,7 +38,7 @@ def restriction(config, offline, models):
 
 
 @job()
-def collect(*, source, run, start, end, config, fixtures=None, models=None, mode="live"):
+def collect(*, source, run, start, end, config, fixtures=None, models=None, mode="live", opened=None):
     start, end = utc(start), utc(end)
     packet = {
         "schema": 1, "source": source, "run": run, "mode": mode,
@@ -50,6 +50,7 @@ def collect(*, source, run, start, end, config, fixtures=None, models=None, mode
         if reason := restriction(config, fixtures is not None, models):
             return {**packet, "items": [], "status": "blocked", "limitation": reason}
         broker = Transport(config, fixtures, source, start, models, mode)
+        broker.opened = opened or {}
         result = call("sources", start=start, end=end, config=config, broker=broker)
     except (TimeoutError, subprocess.TimeoutExpired):
         return {**packet, "items": [], "status": "failure", "limitation": "timeout"}

@@ -102,7 +102,8 @@ def https(request, host, address, timeout, limit, *, custom_headers=False):
     timer.start()
     try:
         headers = {k: v for k, v in request["headers"].items()
-                   if k in {"user-agent", "accept", "accept-language", "content-type", "authorization"}}
+                   if k in {"user-agent", "accept", "accept-language", "content-type", "authorization",
+                            "if-none-match", "if-modified-since"}}
         if custom_headers:
             headers = {k: v for k, v in request["headers"].items()
                        if k.lower() not in {"host", "content-length", "transfer-encoding", "connection"}}
@@ -114,7 +115,7 @@ def https(request, host, address, timeout, limit, *, custom_headers=False):
         response = connection.getresponse()
         if response.getheader("content-encoding", "identity") != "identity":
             raise Restricted("encoding")
-        keys = ("content-type", "content-location", "location", "retry-after", "link")
+        keys = ("content-type", "content-location", "location", "retry-after", "link", "etag", "last-modified")
         headers = {k: response.getheader(k) for k in keys if response.getheader(k)}
         return response.status, headers, response.read(limit + 1)
     finally:
@@ -137,6 +138,7 @@ class Transport:
         self.deadline = time.monotonic() + self.timeout
         self.requests = min(250, config.get("max_requests", 100))
         self.diagnostic = {}
+        self.opened = {}        # answers that are here already, by address
 
     def authorize(self, request, fixture):
         """Price per provider POST. Apify polling and dataset reads are unbilled."""
@@ -176,6 +178,8 @@ class Transport:
         return reservation["id"]
 
     def __call__(self, request):
+        if request.get("method") == "GET" and request.get("url") in self.opened:
+            return self.opened.pop(request["url"])
         try:
             return self.exchange(request)
         except Restricted as exc:

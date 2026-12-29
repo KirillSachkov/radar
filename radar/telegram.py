@@ -41,7 +41,7 @@ class Telegram:
                 if response.status == 429:
                     self.retry_at = time.monotonic()+max(1, int(data.get("parameters", {}).get("retry_after", 1)))
                     raise Later
-                raise Rejected
+                raise Rejected(str(data.get("description", ""))[:200])
         except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         finally:

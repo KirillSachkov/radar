@@ -42,11 +42,12 @@ def configure(queue, path, projects):
     return inputs
 
 
-def collect(inputs, job, archive):
+def collect(inputs, job, archive, glance=None):
     options = inputs[job.source, job.mode]
     if isinstance(options, dict) and "entry" in options:
         from . import day
-        packet = day.read(options["entry"], run=job.run, start=job.start, end=job.end, fixtures=options.get("fixtures"))
+        packet = day.read(options["entry"], run=job.run, start=job.start, end=job.end, fixtures=options.get("fixtures"),
+                          glance=glance)
         packet = {**packet, "source": job.source, "observed_at": job.observed_at, "compact": True}
         if options["entry"]["type"] == "telegram_web":
             from . import pulse
@@ -77,20 +78,22 @@ def once(queue, inputs):
         pass
 
 
-def serve(path, inputs, observer, *, consumers=()):
-    stop = Event()
+def serve(path, inputs, observer, *, consumers=(), lanes=2):
+    from .day import Glance
+
+    stop, glance = Event(), Glance()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
 
     def worker(mode):
         with Archive(path) as archive:
-            queue = Scheduler(archive, targets=inputs)
+            queue = Scheduler(archive, targets=inputs, brief=True)
             while not stop.is_set():
-                if not queue.step(lambda job: collect(inputs, job, archive), mode=mode):
+                if not queue.step(lambda job: collect(inputs, job, archive, glance), mode=mode):
                     stop.wait(0.25)
 
     # Live reads have dedicated slots, even while a history window is in flight.
-    lanes = [mode for mode in ("live", "live", "archive") if any(k[1] == mode for k in inputs)]
+    lanes = [mode for mode in (*["live"] * lanes, "archive") if any(k[1] == mode for k in inputs)]
     with ThreadPoolExecutor(max_workers=len(lanes)+len(consumers)) as workers:
         running = [workers.submit(worker, mode) for mode in lanes]
         running.extend(workers.submit(consume, stop) for consume in consumers)

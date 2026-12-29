@@ -24,7 +24,7 @@ DEFAULTS = dict(timezone="Europe/Moscow", slots=["10:00", "18:00"],
                 quiet=["23:00", "09:00"], digest_limit=5, urgent_limit=2)
 
 
-def validate(options):
+def validate(options, stream=False):
     if (set(options) != set(DEFAULTS) or not options["slots"] or len(options["quiet"]) != 2
             or any(type(options[k]) is not int or options[k] < 0 for k in ("digest_limit", "urgent_limit"))):
         raise ValueError("Проверьте расписание и лимиты")
@@ -35,7 +35,7 @@ def validate(options):
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
             raise ValueError("Время в формате ЧЧ:ММ")
     for value in options["slots"]:
-        if quiet(options, time.fromisoformat(value)):
+        if not stream and quiet(options, time.fromisoformat(value)):
             raise ValueError(f'{value} попадает в тишину {"–".join(options["quiet"])}, подборка не придёт')
     return options
 
@@ -55,6 +55,7 @@ def schedule(options, now):
 
 
 class Delivery:
+    stream = False                   # cards leave at once, at any hour and in any number
     grace = timedelta(minutes=5)     # how late a planned digest may still start
     late = 60                        # seconds after the slot a card may still join it
     max_age = timedelta(days=1)      # since the event was first seen
@@ -96,7 +97,7 @@ class Delivery:
     def configure(self, **settings):
         self.require_access()
         with self.db:
-            config = validate({**json.loads(self._settings()["settings"]), **settings})
+            config = validate({**json.loads(self._settings()["settings"]), **settings}, self.stream)
             self.db.execute("UPDATE bot_settings SET settings=? WHERE project=? AND recipient=?",
                             (encode(config), *self.scope))
 
@@ -187,9 +188,9 @@ class Delivery:
             settings = json.loads(current["settings"])
             now = moment(at).astimezone(ZoneInfo(settings["timezone"]))
             slot, _ = schedule(settings, now)
-            if current["paused"] or quiet(settings, now):
+            if current["paused"] or not self.stream and quiet(settings, now):
                 return
-            if not row["urgent"] and (not slot or now-slot >= self.grace
+            if not self.stream and not row["urgent"] and (not slot or now-slot >= self.grace
                                       or row["queued"] > slot.timestamp()+self.late):
                 return
             cards = self._cards(row["id"])
@@ -202,7 +203,7 @@ class Delivery:
                   (row["urgent"] and not change["urgent"]) or
                   moment(at)-moment(change["first_seen_at"]) > self.max_age):
                 status = "expired"
-            elif not self._left(settings, now, row["urgent"]):
+            elif not self.stream and not self._left(settings, now, row["urgent"]):
                 status = "quota"
             else:
                 status = "sending"
@@ -235,10 +236,10 @@ class Delivery:
         current = self._settings()
         settings = json.loads(current["settings"])
         now = moment(at).astimezone(ZoneInfo(settings["timezone"]))
-        if current["paused"] or quiet(settings, now):
+        if current["paused"] or not self.stream and quiet(settings, now):
             return
         slot, _ = schedule(settings, now)
-        due = slot is not None and now-slot < self.grace
+        due = self.stream or slot is not None and now-slot < self.grace
         rows = self.db.execute("""
             SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND status='pending'
             AND queued<=? AND (urgent OR ?) ORDER BY urgent DESC,id""",
@@ -255,6 +256,8 @@ class Delivery:
                 try:
                     payload = self.message(cards, urgent=row["urgent"])
                     self.require_access()
+                    if self.stream and quiet(settings, now):
+                        payload["disable_notification"] = True
                     response = self.transport("sendMessage", payload)
                     message_id = response.get("message_id") if isinstance(response, dict) else None
                     status = "sent" if type(message_id) is int else "unknown"

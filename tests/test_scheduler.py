@@ -169,3 +169,20 @@ class SchedulerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.scheduler.schedule("a", interval=60, mode="archive", start=10, until=210)
         self.assertEqual(self.scheduler.claim().start, "1970-01-01T00:02:40Z")
+
+    def test_a_source_read_every_minute_leaves_a_trace_of_changes_only(self):
+        self.archive.grant("news", "a")
+        queue = Scheduler(self.archive, clock=lambda: self.now, brief=True)
+        queue.schedule("a", interval=60, attempts=1000)
+        first, second = (dict(external_id=n, title=n, source_url="https://a.example/" + n) for n in "12")
+        statuses = []
+        for minute in range(30):
+            answer = dict(status="failure", items=[]) if minute == 20 else dict(items=[first, second] if minute >= 10 else [first])
+            statuses.append(queue.step(lambda job: packet(job, compact=True, **answer))["status"])
+            self.now += 60 if minute != 20 else 600
+        self.assertEqual((statuses.count("success"), statuses.count("failure")), (29, 1))
+        rows = [r["accepted"] for r in self.archive.reports("news")]
+        self.assertEqual(rows, [1, 0, 1, 0, 0, 0])
+        self.assertEqual(len(self.archive.observations("news")), 2)
+        self.assertLess(self.archive.db.execute("SELECT count(*) FROM collection_states").fetchone()[0], 8)
+        self.assertEqual(queue.health("news")[0]["status"], "success")

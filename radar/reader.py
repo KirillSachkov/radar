@@ -3,18 +3,18 @@ from datetime import timedelta
 from html import escape
 import json
 import re
+from statistics import median
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .archive import utc
 from .bot import Bot
-from .delivery import Rejected
-from .desk import GRACE
+from .delivery import Later, Rejected
 from .events import moment
 from .pulse import Pulse, solid, times
 from .scheduler import Scheduler
 
-MENU = {"Подборка": "current", "Инструменты": "tools", "Инфоповоды": "ideas", "Каналы": "channels", "Не вошло": "archive", "Избранное": "favorites",
+MENU = {"За сутки": "current", "Инструменты": "tools", "Инфоповоды": "ideas", "Каналы": "channels", "Не вошло": "archive", "Избранное": "favorites",
         "Источники": "sources", "Настройки": "settings"}
 MARKS = {"like": "Интересно", "miss": "Мимо", "repeat": "Повтор", "known": "Уже знал", "write": "Напишу пост"}
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
@@ -26,10 +26,15 @@ STATES = {"failure": "не ответил", "blocked": "закрыл досту�
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
 LATE = 1800         # seconds after which an unsent urgent message is not urgent
+PROBES = 10         # numbers after the last known message where an unconfirmed card is looked for
 
 
 def rubles(amount):
     return f"{amount / 1e6:.2f}".replace(".", ",") + " ₽"
+
+
+def minutes(seconds):
+    return "меньше минуты" if seconds < 60 else f"{round(seconds / 60)} мин" if seconds < 5400 else f"{seconds / 3600:.1f} ч".replace(".", ",")
 
 
 def site(url):
@@ -45,35 +50,80 @@ def anchor(url, label):
 
 
 class Reader(Bot):
-    grace = GRACE
-    late = GRACE.total_seconds()
+    stream = True
     max_age = timedelta(days=2)
 
     def hidden(self):
         return set()
 
-    def _left(self, settings, now, urgent):
-        # The desk already kept each digest within its size. Cards delayed by an outage come with the next one.
-        return super()._left(settings, now, True) if urgent else 1
-
-    def urgent_room(self, settings, now):
-        """Urgent news still allowed today. One that waits or lost its urgency in an outage took its place too."""
-        start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        raised, = self.db.execute("""
-            SELECT count(DISTINCT d.id) FROM bot_delivery d JOIN bot_cards c ON c.delivery=d.id
-            JOIN assessments a ON a.assessment_id=c.assessment_id
-            WHERE d.project=? AND d.recipient=? AND d.queued>=? AND json_extract(a.snapshot,'$.urgent')""",
-            (*self.scope, start)).fetchone()
-        return min(self._left(settings, now, True), settings["urgent_limit"] - raised)
-
     def tick(self, *, at):
-        # What could not be sent at once, or is over a lowered limit, is no longer urgent. It comes quietly with the next digest.
-        settings = json.loads(self._settings()["settings"])
-        full = self._left(settings, moment(at).astimezone(self.zone()), True) == 0
+        # What an outage held back is no longer urgent. It comes without a sound.
         with self.db:
             self.db.execute("""UPDATE bot_delivery SET urgent=0 WHERE project=? AND recipient=? AND urgent
-                               AND status='pending' AND (? OR queued<?)""", (*self.scope, full, moment(at).timestamp() - LATE))
-        super().tick(at=at)
+                               AND status='pending' AND queued<?""", (*self.scope, moment(at).timestamp() - LATE))
+        if self.authorized(*self.scope) and self.settle(at):
+            super().tick(at=at)
+
+    def settle(self, at):
+        """Find out whether a card without an answer has reached the chat: neither lost nor sent twice.
+
+        Telegram numbers the messages of a chat in order. The buttons of the card are set again on the numbers
+        after the last known one: only the card itself accepts them, a number nobody has is refused."""
+        now = moment(at).timestamp()
+        rows = self.db.execute("""
+            SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND attempted>? AND
+            (status='unknown' AND attempted<=? OR status='sending' AND attempted<=?) ORDER BY id""",
+            (*self.scope, now - 86400, now - 60, now - 120)).fetchall()
+        for row in rows:
+            taken = {n for n, in self.db.execute("""
+                SELECT message_id FROM bot_replies WHERE project=? AND recipient=?
+                UNION SELECT message_id FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0""", self.scope * 2)}
+            last, = self.db.execute("""
+                SELECT max(message_id) FROM (SELECT message_id FROM bot_replies WHERE project=? AND recipient=? AND at<=?
+                UNION SELECT message_id FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0 AND attempted<=?)""",
+                (*self.scope, row["attempted"], *self.scope, row["attempted"])).fetchone()
+            cards = self._cards(row["id"])
+            if not last or not cards:
+                continue        # Nothing to compare with. The card stays in the settings as unconfirmed.
+            found = None
+            for number in range(last + 1, last + 1 + PROBES):
+                if number in taken:
+                    continue
+                try:
+                    self.transport("editMessageReplyMarkup", dict(chat_id=self.user_id, message_id=number, reply_markup=dict(
+                        inline_keyboard=self.keyboard(cards[0]["assessment_id"][:32], at))))
+                    found = number
+                except Later:
+                    return False
+                except Rejected as answer:
+                    if "not modified" in str(answer):
+                        found = number
+                    elif "not found" not in str(answer) and "can't be edited" not in str(answer):
+                        return True         # An answer nobody expected proves nothing
+                except OSError:
+                    return False
+                if found:
+                    break
+            with self.db:
+                self.db.execute("UPDATE bot_delivery SET status=?,message_id=? WHERE id=? AND status IN ('unknown','sending')",
+                                ("sent" if found else "pending", found, row["id"]))
+        return True
+
+    def note(self, response, at):
+        """Remember the number of a reply, so that it is not taken for a lost card."""
+        if isinstance(response, dict) and type(response.get("message_id")) is int:
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO bot_replies VALUES (?,?,?,?)",
+                                (*self.scope, response["message_id"], moment(at).timestamp()))
+
+    def delays(self, at):
+        """Seconds from the moment Radar saw a story to the moment its message left, over a day."""
+        found = sorted(row[0] - moment(row[1]).timestamp() for row in self.db.execute("""
+            SELECT d.attempted,json_extract(a.snapshot,'$.change.first_seen_at') FROM bot_delivery d
+            JOIN bot_cards c ON c.delivery=d.id JOIN assessments a USING(assessment_id)
+            WHERE d.project=? AND d.recipient=? AND d.status='sent' AND d.attempted>=? AND json_extract(a.snapshot,'$.profile')='desk'""",
+            (*self.scope, moment(at).timestamp() - 86400)))
+        return dict(sent=len(found), median=round(median(found)), worst=round(found[-1])) if found else dict(sent=0)
 
     def changes(self, rows, at):
         # A withdrawn source removes the card itself, so the card is the evidence.
@@ -117,7 +167,11 @@ class Reader(Bot):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
         idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
-        lines = [("Срочно\n" if urgent else "Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
+        marks = ["Продолжение"] if card.get("before") else []
+        marks += ["Срочно"] if urgent else ["Идея поста"] if idea else ["Инструмент"] if tool else []
+        lines = [" · ".join(marks) + ("\n" if marks else "") + f'<b>{escape(card["title"])}</b>']
+        if card.get("before") and not self.first(job) and (old := self.store.get(self.project, card["before"])):
+            lines.append(f'Раньше приходило: «{escape(old["card"]["title"])}»')
         if card.get("told") and self.db.execute("""
                 SELECT 1 FROM bot_cards JOIN bot_delivery d ON d.id=delivery WHERE assessment_id=? AND project=? AND recipient=?
                 AND status='sent'""", (card["told"][0], *self.scope)).fetchone():
@@ -132,10 +186,6 @@ class Reader(Bot):
             lines.append("<b>Похожее заходило</b>\n" + "\n".join(map(self.example, card["similar"])))
         lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
-        # A withdrawn source removes its line, not the whole card.
-        if more := [line for line in card.get("more", []) if self.store.get(self.project, line["key"])]:
-            lines.append("<b>Коротко, что ещё было</b>\n" + "\n".join(
-                f'– {anchor(line["url"], line["title"])}' for line in more))
         return "\n\n".join(lines)
 
     def example(self, post):
@@ -146,8 +196,23 @@ class Reader(Bot):
     def message(self, cards, *, urgent=False, at=None):
         self.require_access()
         job = cards[0]
-        return self._reply(self.card(job, urgent), urgent=urgent,
-                           rows=self.keyboard(job["assessment_id"][:32], at or job["at"]))
+        reply = self._reply(self.card(job, urgent), urgent=urgent, rows=self.keyboard(job["assessment_id"][:32], at or job["at"]))
+        if first := self.first(job):
+            reply["reply_parameters"] = dict(message_id=first, allow_sending_without_reply=True)
+        return reply
+
+    def first(self, job):
+        """The message that opened the story. Later ones answer it, so the whole story is in one place."""
+        found, seen = None, set()
+        while (key := job["card"].get("before")) and key not in seen:
+            seen.add(key)
+            if not (job := self.store.get(self.project, key)) or "card" not in job:
+                break
+            row = self.db.execute("""
+                SELECT message_id FROM bot_cards JOIN bot_delivery d ON d.id=delivery WHERE assessment_id=? AND project=?
+                AND recipient=? AND status='sent'""", (key, *self.scope)).fetchone()
+            found = row and row[0] or found
+        return found
 
     # Lookups. The archive grows by hundreds of rows a day, so ask the database, not a list.
 
@@ -205,7 +270,7 @@ class Reader(Bot):
         action = action.partition("@")[0]
         if action in ("start", "menu", "help"):
             return self._reply("<b>Radar</b> – новости, релизы и инструменты, отобранные для тебя.\n\n"
-                               "Подборка приходит сама. Отметки под карточкой меняют следующий отбор.\n"
+                               "Новость приходит сама и сразу. Отметки под ней меняют следующий отбор, ставить их необязательно.\n"
                                "Почему чего-то нет: <code>/archive слово</code>", MENU)
         if action == "why":
             return self.why(self.find(args, at), at)
@@ -221,29 +286,25 @@ class Reader(Bot):
             return self.channels(at)
         if action in ("current", "tools", "ideas", "favorites"):
             return self.listing(action, at)
-        if action in ("quiet", "limit", "urgent"):
-            return self.adjust(action, args, at)
+        if action == "quiet":
+            return self.adjust(args, at)
+        if action in ("schedule", "limit", "urgent"):
+            return self._reply("Подборок и потолка больше нет: каждая новость приходит сразу. Станет много – скажи, поправим отбор.")
         if action == "marks":
             return self.marked(at)
-        if action in ("settings", "sources", "schedule", "pause", "resume", "learn", "ignore"):
+        if action in ("settings", "sources", "pause", "resume", "learn", "ignore"):
             if action == "resume":
                 self.pause(False)
                 return self._settings_message(at)
             return super()._route(f"{action} {args}".strip(), callback, at)
         raise ValueError
 
-    def adjust(self, name, args, at):
+    def adjust(self, args, at):
         words = args.split()
         try:
-            if name == "quiet":
-                if len(words) != 2:
-                    raise ValueError("Укажите начало и конец тишины, например /quiet 23:00 09:00")
-                self.configure(quiet=words)
-            else:
-                low, high, key = (1, 10, "digest_limit") if name == "limit" else (0, 5, "urgent_limit")
-                if len(words) != 1 or not re.fullmatch(r"\d{1,2}", words[0], re.A) or not low <= int(words[0]) <= high:
-                    raise ValueError(f"Нужно одно число от {low} до {high}, например /{name} {high // 2}")
-                self.configure(**{key: int(words[0])})
+            if len(words) != 2:
+                raise ValueError("Укажите начало и конец тишины, например /quiet 23:00 09:00")
+            self.configure(quiet=words)
         except ValueError as wrong:
             return self._reply(escape(str(wrong)))
         return self._settings_message(at)
@@ -259,7 +320,7 @@ class Reader(Bot):
         off = "" if self.feedback.learning(*self.actor, at=at) else "\nСейчас учёт отметок выключен."
         lines = [f"<b>След отметок за две недели</b>\nОтметок: {total}, повлияли на новостей: {len(jobs)}, из них пришло: {len(came)}{off}"]
         for job in [*came[:5], *[job for job in jobs if job["status"] != "selected"][:8]]:
-            state = {"selected": "Пришла", "pending": "Ждёт подборки"}.get(job["status"], "Не прошла")
+            state = {"selected": "Пришла", "pending": "Проверяется"}.get(job["status"], "Не прошла")
             lines.append(f'{state}: {anchor(job["source_url"], job["change"]["summary"][:100])}\n{self.influence(job)}')
         return self._reply("\n\n".join(lines))
 
@@ -274,15 +335,14 @@ class Reader(Bot):
         else:
             jobs = [job for job in self.jobs(at, 1 if section == "current" else 14, "selected")
                     if (job["profile"] == "ideas") == (section == "ideas")]
-            title = "Инфоповоды за две недели" if section == "ideas" else "Подборка за сутки"
+            title = "Инфоповоды за две недели" if section == "ideas" else "Пришло за сутки"
             if section == "tools":
                 jobs, title = [job for job in jobs if job["purpose"] == "tools"], "Инструменты за две недели"
-        jobs = [job for job in jobs if "card" in job][:10]
+        jobs = [job for job in jobs if "card" in job]
+        total, jobs = len(jobs), jobs[:20]
         if not jobs:
-            state = self.status(at=at)
-            return self._reply(f"{title}: пока пусто."
-                               + (f'\nСледующая подборка – {self.when(state["next_at"])}' if state["next_at"] else ""))
-        lines = [f"<b>{title}</b>"]
+            return self._reply(f"{title}: пока пусто.")
+        lines = [f"<b>{title}: {total}</b>" + (f"\nПоследние {len(jobs)}" if total > len(jobs) else "")]
         lines += [f'{n}. {anchor(job["card"]["url"], job["card"]["title"])} · {self.happened(job)}'
                   for n, job in enumerate(jobs, 1)]
         return self._reply("\n\n".join(lines), {str(n): "open " + job["assessment_id"][:32]
@@ -316,7 +376,7 @@ class Reader(Bot):
         jobs = []
         for job in self.jobs(at, 14 if wanted else 1, "rejected", "pending", *(["selected"] if wanted else [])):
             text = " ".join([job["change"]["summary"], job.get("item", {}).get("title", ""), job["source"]]).casefold()
-            if all(word in text for word in wanted) and (wanted or job["stage"] not in ("repeat", "line")):
+            if all(word in text for word in wanted) and (wanted or job["stage"] != "repeat"):
                 jobs.append(job)
         jobs.sort(key=lambda job: -(job["score"] or 0))
         if not jobs:
@@ -325,7 +385,7 @@ class Reader(Bot):
         lines, buttons = [head], {}
         for n, job in enumerate(jobs[offset:offset+PAGE], offset+1):
             grade = "без оценки" if job["score"] is None else f'{job["score"]:g} из 10'
-            state = {"selected": "пришла. ", "pending": "ждёт подборки. "}.get(job["status"], "")
+            state = {"selected": "пришла. ", "pending": "проверяется. "}.get(job["status"], "")
             lines.append(f'{n}. {anchor(job["source_url"], job["change"]["summary"][:120])}\n'
                          f'{grade}: {state}{escape(job["reason"] or "")}')
             buttons[str(n)] = "why " + job["assessment_id"][:32]
@@ -346,10 +406,10 @@ class Reader(Bot):
         if job["status"] == "selected":
             lines.append(f'Пришла, оценка {grade}. {escape(job["reason"])}')
         elif job["status"] == "pending":
-            lines.append(f'Ждёт следующей подборки, оценка {grade}. {escape(job["reason"])}')
+            lines.append(f'Редактор ещё проверяет её, оценка {grade}. {escape(job["reason"])}')
         else:
-            stage = {"line": "Пришла одной строкой", "triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Не вошла в подборку",
-                     "room": "Подошла по теме, но в подборках не хватило места"}.get(job["stage"], "Не вошла")
+            stage = {"triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Редактор её не взял",
+                     "room": "Подошла по теме, но лента началась позже", "expired": "Модели не ответили вовремя"}.get(job["stage"], "Не вошла")
             lines.append(f'{stage}, оценка {grade}. {escape(job["reason"])}')
         if job.get("swayed"):
             lines.append(self.influence(job))
@@ -365,26 +425,16 @@ class Reader(Bot):
         spent = f'Модели сегодня: {rubles(money["spent"])}' + (f' из {rubles(money["limit"])}' if money["limit"] else "")
         parts = [f'{STAGES.get(name, name)} {rubles(cost)}' for name, cost in money["stages"].items()]
         if money["limit"] and money["left"] < money["limit"] * .05:
-            parts.append("лимит почти исчерпан: сбор идёт, отбор ждёт полуночи")
-        last = self.db.execute("""SELECT slot,state,progress FROM desk_slots WHERE project=? AND slot GLOB '[0-9]*' ORDER BY slot DESC LIMIT 1""",
-                               (self.project,)).fetchone()
-        lines = [f'<b>{"Пауза" if state["paused"] else "Подборки приходят сами"}</b>']
-        if state["next_at"] and not state["paused"]:
-            lines.append(f'Следующая – {self.when(state["next_at"])}')
-        if last:
-            done = json.loads(last["progress"])
-            note = {"done": f'карточек {done.get("cards", 0)} из {done.get("considered", 0)} кандидатов',
-                    "failed": "не собралась, модель не ответила"}.get(last["state"], "собирается")
-            if last["state"] != "done" and done.get("stopped") == "budget":
-                note = "дневной лимит на модели исчерпан"
-            lines.append(f'Последняя – {self.when(last["slot"])}: {note}')
-        lines += [f'Расписание: {", ".join(state["slots"])}, до {state["digest_limit"]} новостей за раз',
-                  f'Тишина: {"–".join(state["quiet"]) if len(set(state["quiet"])) > 1 else "нет"}', f'Срочных: до {state["urgent_limit"]} в день', spent + (f' ({", ".join(parts)})' if parts else "")]
+            parts.append("лимит почти исчерпан: сбор идёт, новости подождут полуночи")
+        day = self.delays(at)
+        lines = [f'<b>{"Пауза" if state["paused"] else "Новости приходят сразу"}</b>',
+                 f'За сутки пришло: {day["sent"]}' + (f'. От находки до чата обычно {minutes(day["median"])}, дольше всего {minutes(day["worst"])}'
+                                                     if day["sent"] else ""),
+                 "Со звуком только срочное" + (f', с {state["quiet"][0]} до {state["quiet"][1]} всё без звука' if len(set(state["quiet"])) > 1 else ""),
+                 spent + (f' ({", ".join(parts)})' if parts else "")]
         if state["review"]:
-            lines.append(f'Не подтверждена отправка: {len(state["review"])}. Повторно они не придут')
-        lines.append("<b>Изменить</b>\n<code>/schedule 10:00 18:00</code> – время подборок\n"
-                     "<code>/quiet 23:00 09:00</code> – тишина\n<code>/limit 5</code> – новостей в подборке\n"
-                     "<code>/urgent 2</code> – срочных в день, 0 – не присылать")
+            lines.append(f'Не подтверждена отправка: {len(state["review"])}. Проверю сам')
+        lines.append("Изменить тишину: <code>/quiet 23:00 09:00</code>")
         learning = self.feedback.learning(*self.actor, at=at)
         return self._reply("\n".join(lines), {
             "След отметок": "marks", **({"Возобновить": "resume"} if state["paused"] else {"Пауза": "pause"}),

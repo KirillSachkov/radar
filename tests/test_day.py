@@ -1,6 +1,7 @@
 """A day of news from recorded answers: archive, one page, named gaps and the estimate."""
 import re
 import unittest
+from unittest.mock import patch
 
 from radar import day
 from radar.archive import Archive
@@ -102,6 +103,36 @@ class Day(unittest.TestCase):
         self.assertEqual(result["partial"], [("topic", "видны только последние 1")])
         self.assertEqual(result["failed"], [("topic", "не разобрано записей: 1"), ("models", "ответ не читается")])
         self.assertTrue(all(re.match("https://", n["url"]) for n in result["news"]))
+
+
+class GlanceTests(unittest.TestCase):
+    def test_an_unchanged_feed_is_not_parsed_and_nothing_new_is_missed(self):
+        now, answers, asked = [0], [], []
+
+        def answer(request, host, address, timeout, limit):
+            asked.append(request["headers"])
+            return answers.pop(0)
+
+        glance, entry = day.Glance(clock=lambda: now[0]), ENTRIES[0]
+        read = lambda: day.read(entry, run="r", start="2026-12-28T12:00:00Z", end=AT, glance=glance)
+        ok = (200, {"etag": '"v1"'}, FEED.encode())
+        moved = (301, {"location": "https://www.feed.example.org/rss"}, b"")
+        with patch("radar.source_transport.https", answer), patch(
+                "radar.source_transport.addresses_for", lambda host, deadline: ["93.184.216.34"]), patch.object(
+                day, "collect", wraps=day.collect) as parsed:
+            answers[:] = [moved, ok, (304, {}, b""), ok, (503, {}, b""), ok, ok, (429, {"retry-after": "77"}, b"")]
+            self.assertEqual([item["external_id"] for item in read()["items"]], ["a", "b"])
+            self.assertEqual(len(asked), 2)                             # the parser gets the answer that is here already
+            self.assertEqual((read()["items"], read()["items"], parsed.call_count), ([], [], 1))
+            self.assertEqual(asked[2]["if-none-match"], '"v1"')
+            broken = read()
+            self.assertEqual((broken["status"], broken["limitation"]), ("failure", "http_503"))
+            self.assertEqual((len(read()["items"]), parsed.call_count), (2, 2))     # after a failure in full again
+            now[0] = 1801
+            self.assertEqual((len(read()["items"]), parsed.call_count), (2, 3))     # and every half hour
+            self.assertNotIn("if-none-match", asked[-1])
+            limited = read()
+            self.assertEqual((limited["status"], limited["retry_after"]), ("blocked", "77"))
 
 
 if __name__ == "__main__":

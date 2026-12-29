@@ -1,4 +1,4 @@
-"""The unattended digest from feeds to the owner's chat. The model, the pages and Telegram are recorded."""
+"""The stream from feeds to the owner's chat. The model, the pages and Telegram are recorded."""
 import json
 import re
 import tempfile
@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from radar import Archive, article, service
-from radar.delivery import Later
+from radar.delivery import Later, Rejected
 from radar.desk import Desk
 from radar.models import Models, Route
 from radar.reader import Reader
@@ -24,18 +24,20 @@ def at(clock, day=29):
 
 
 class Model:
-    """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
+    """Scores by a word of the headline. The editor joins headlines about Atlas and knows an Atlas that was sent."""
     def __init__(self):
-        self.prompts, self.fail, self.garbage, self.ideas, self.urgent, self.mark, self.known = [], None, {}, [], None, {}, []
+        self.prompts, self.fail, self.garbage, self.mark, self.routes = [], None, {}, {}, []
+        self.story, self.page = {}, {}          # what the editor adds to a story and the writer to a card
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
 
     def __call__(self, route, body):
         system, user = (m["content"] for m in body["messages"])
-        stage = "urgent" if "Следующая подборка будет позже" in system else "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
-            "topics" if "размечаешь посты" in system else "ideas" if "инфоповодов" in system else "card")
+        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
+            "topics" if "размечаешь посты" in system else "card")
         self.prompts.append((stage, system, user))
+        self.routes.append((stage, route.model))
         if stage in self.garbage:
             return dict(choices=[dict(message=dict(content=self.garbage[stage]), finish_reason="stop")],
                         usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
@@ -45,46 +47,56 @@ class Model:
         if stage == "triage":
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
                                       why="не его тема" if "Рецепт" in t else "по теме", **self.mark) for n, t in lines])
-        elif stage == "urgent":
-            answer = dict(story=self.urgent, known=self.known)
         elif stage == "topics":
             answer = dict(items=[dict(n=int(n), topic="инструменты и сервисы" if "инструмент" in t else "происшествия и безопасность",
                                       form="новость") for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M)])
-        elif stage == "ideas":
-            answer = dict(ideas=self.ideas)
         elif stage == "choice":
             atlas = [int(n) for n, t in lines if "Atlas" in t]
             beam = [int(n) for n, t in lines if "Beam" in t]
             past = re.findall(r"^(p\d+)\. \S+ (.*)$", user, re.M)
             known = next((p for p, title in past if "Atlas" in title), None)
-            stories = [dict(main=beam[0], also=[], kind="tool", score=7, title="Вышел Beam", why="пригодится")] if beam else []
-            if atlas and not known:
-                stories.insert(0, dict(main=atlas[0], also=atlas[1:], kind="news", score=9,
-                                       title="Вышел Atlas 2", why="касается работы"))
-            answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known else [], left=[])
+            stories = [dict(main=n, also=[], kind="tool", score=7, title="Вышел Beam", why="пригодится") for n in beam]
+            if atlas and (not known or self.story):
+                stories.insert(0, dict(dict(main=atlas[0], also=atlas[1:], kind="news", score=9,
+                                            title="Вышел Atlas 2", why="касается работы"), **self.story))
+            answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known and not self.story else [], left=[])
         else:
             title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
             answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", links=[1], **{"try": "Запусти пример."})
+            answer.update(self.page)
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
 
 
 class Wire:
+    """A chat. `lost` is what happens to the next cards: they arrive without an answer, or never leave."""
     def __init__(self):
-        self.calls = []
+        self.calls, self.chat, self.lost = [], {}, None
 
     def __call__(self, method, payload):
         self.calls.append((method, payload))
-        return dict(message_id=len(self.calls)) if method == "sendMessage" else True
+        if method == "sendMessage":
+            if self.lost != "never":
+                self.chat[max(self.chat, default=0) + 1] = payload
+            if self.lost:
+                raise OSError
+            return dict(message_id=max(self.chat))
+        if method == "editMessageReplyMarkup" and self.chat:
+            if payload["message_id"] not in self.chat:
+                raise Rejected("Bad Request: message to edit not found")
+            if self.chat[payload["message_id"]].get("reply_markup") == payload["reply_markup"]:
+                raise Rejected("Bad Request: message is not modified")
+        return True
 
     def sent(self):
         return [payload for method, payload in self.calls if method == "sendMessage"]
 
+    def cards(self):
+        return [payload for payload in self.sent() if "miss " in str(payload["reply_markup"])]
+
 
 class Stand(unittest.TestCase):
     """An archive, a recorded model and a recorded chat."""
-    ideas = alarms = 0
-
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -102,9 +114,9 @@ class Stand(unittest.TestCase):
         clock = lambda: datetime.fromisoformat(self.now).timestamp()
         self.models = Models(self.archive, text=[Route(URL, "m", "k", 1, 1)], transport=self.model, clock=clock)
         self.bot.models = self.models
-        self.bot.configure(urgent_limit=self.alarms)
         if not self.archive.db.execute("SELECT 1 FROM model_limits").fetchone():
             self.models.budgets(10**12, {PROJECT: 10**12}, daily=100_000_000)
+            Desk(self.archive, PROJECT, USER, reader=None, editor=None, interests="").begin(at("00:00", 27))
         self.desk = Desk(self.archive, PROJECT, USER, reader=self.models, editor=self.models, interests="Любит Atlas",
                          read=lambda url: self.pages.get(url, dict(url=url, text="Текст страницы", links=[])))
 
@@ -118,7 +130,7 @@ class Stand(unittest.TestCase):
 
     def tick(self, when):
         self.now = when
-        report = service.desk_step(self.desk, self.bot, when, ideas=self.ideas)
+        report = service.desk_step(self.desk, self.bot, when)
         self.bot.tick(at=when)
         return report
 
@@ -133,157 +145,259 @@ class Stand(unittest.TestCase):
         return self.wire.calls[-1][1]
 
 
-class DeskTests(Stand):
-    def test_a_day_becomes_silent_cards_once_and_repeats_are_joined(self):
+class StreamTests(Stand):
+    def test_news_comes_within_minutes_once_and_repeats_are_joined(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
-        self.feed("feed:b", at("08:05"), "Atlas 2 is out", "Beam для голоса")
-        self.tick(at("09:00"))
-        self.assertEqual((self.wire.sent(), self.model.stages()), ([], ["triage"]))
-        self.tick(at("10:01"))
-        first, second = self.wire.sent()
-        self.assertTrue(first["disable_notification"])
-        self.assertIn("<b>Вышел Atlas 2</b>", first["text"])
-        self.assertIn("&lt;вдвое&gt;", first["text"])
-        self.assertIn('href="https://a.example/13">a.example</a> · 29 декабря, 08:00 · ещё публикаций: 1', first["text"])
-        self.assertIn("<b>Задача:</b>", second["text"])
-        self.assertIn("<b>Как проверить:</b> Запусти пример.", second["text"])
-        self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
-        self.restart()
-        self.tick(at("10:02"))
-        self.tick(at("12:00"))
-        self.assertEqual((len(self.wire.sent()), len(self.model.prompts)), (2, 4))
-        # The same event from another source in the evening is recognised by what was sent.
-        self.feed("feed:c", at("15:00"), "Atlas 2 released, says vendor")
-        self.tick(at("18:01"))
-        self.assertEqual(len(self.wire.sent()), 2)
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive says vendor", at("18:05"))["text"])
-
-    def test_a_break_in_the_middle_neither_pays_nor_chooses_twice(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
-        original, seen = self.desk.write, []
-
-        def dies(story, *args):
-            seen.append(story)
-            if len(seen) == 2:
-                raise KeyboardInterrupt
-            return original(story, *args)
-
-        self.desk.write = dies
-        with self.assertRaises(KeyboardInterrupt):
-            self.tick(at("10:00"))
+        self.feed("feed:b", at("08:00"), "Atlas 2 is out")
+        self.tick(at("08:00"))
+        self.assertEqual(self.model.stages(), [])           # a minute of company for the headline
+        self.tick(at("08:01"))
+        card, = self.wire.cards()
+        self.assertTrue(card["disable_notification"])
+        self.assertIn("<b>Вышел Atlas 2</b>", card["text"])
+        self.assertIn("&lt;вдвое&gt;", card["text"])
+        self.assertIn('href="https://a.example/13">a.example</a> · 29 декабря, 08:00 · ещё публикаций: 1', card["text"])
         self.assertEqual(self.model.stages(), ["triage", "choice", "card"])
         self.restart()
-        self.tick(at("10:06"))
-        self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
-        self.assertEqual(len(self.wire.sent()), 2)
+        self.tick(at("08:02"))
+        # The same event from another source, also weeks later, is recognised by what was sent.
+        self.feed("feed:c", at("08:10"), "Atlas 2 released, says vendor")
+        self.tick(at("08:12"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertEqual(self.model.stages().count("card"), 1)
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive says vendor", at("08:15"))["text"])
+        self.assertIn("От находки до чата обычно 1 мин", self.command("/settings", at("08:16"))["text"])
 
-    def test_silent_provider_is_asked_rarely_and_the_digest_comes_late(self):
+    def test_every_story_comes_at_any_hour_and_only_urgent_news_rings_by_day(self):
+        self.feed("feed:a", at("10:00"), *[f"Beam номер {'я' * n}" for n in range(1, 31)])
+        for minute in range(1, 6):
+            self.tick(at(f"10:0{minute}"))
+        self.assertEqual(len(self.wire.cards()), 30)
+        self.assertIn("пришло: 30", self.command("/settings", at("10:10"))["text"])
+        self.model.story = dict(urgent=9)
+        for clock, silent in (("12:00", False), ("23:30", True), ("03:00", True)):
+            day = 30 if clock == "03:00" else 29
+            self.feed("feed:" + "bcd"[day - 28 + (clock > "20")], at(clock, day), f"Atlas ломается в {clock}")
+            self.tick(at(clock[:3] + str(int(clock[3:]) + 2).zfill(2), day))
+            message = self.wire.cards()[-1]
+            self.assertTrue(message["text"].startswith("Срочно\n<b>Вышел Atlas 2"), message["text"])
+            self.assertEqual(message["disable_notification"], silent)
+
+    def test_a_new_fact_answers_the_first_message_and_a_detail_does_not_come(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("09:00"))
+        self.tick(at("08:02"))
+        for hour, story, came in ((9, dict(sent="p1", fresh="", score=9), 1), (10, dict(sent="p1", fresh="Atlas открыли всем", score=7), 1),
+                                  (11, dict(sent="p1", fresh="Atlas открыли всем", score=8, title="Atlas открыли всем"), 2),
+                                  (12, dict(sent="p2", fresh="Atlas закрыли", score=9, title="Atlas закрыли"), 3)):
+            self.model.story = story
+            self.feed("feed:b", at(f"{hour}:00"), f"Atlas, новость часа {'я' * hour}")
+            self.tick(at(f"{hour}:02"))
+            self.assertEqual(len(self.wire.cards()), came, story)
+        for message in self.wire.cards()[1:]:
+            self.assertTrue(message["text"].startswith("Продолжение\n<b>Atlas "))
+            self.assertEqual(message["reply_parameters"]["message_id"], 1)
+
+    def test_pages_reveal_a_repeat_and_an_old_event_the_headline_hid(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        self.model.story = dict(score=9)
+        for hour, page, reason in ((9, dict(known="p1"), "Уже приходило: «Вышел Atlas 2»"),
+                                   (10, dict(event="2026-12-21"), "Старое: событие было 2026-12-21")):
+            self.model.page = page
+            self.feed("feed:b", at(f"{hour}:00"), f"Atlas, рассказ {'я' * hour}")
+            self.tick(at(f"{hour}:02"))
+            self.assertEqual(len(self.wire.cards()), 1)
+            self.assertIn(reason, self.command("/archive рассказ " + "я" * hour, at(f"{hour}:03"))["text"])
+        self.model.page = dict(event="2026-12-28")
+        self.feed("feed:b", at("11:00"), "Atlas, свежий рассказ")
+        self.tick(at("11:02"))
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_the_story_is_remembered_for_a_month(self):
+        self.feed("feed:a", at("08:00", 1), "Вышел Atlas 2")
+        self.archive.db.execute("UPDATE desk_slots SET at='2026-11-01T00:00:00Z'")
+        self.tick(at("08:02", 1))
+        self.feed("feed:b", at("08:00", 30), "Atlas 2 is out")
+        self.tick(at("08:02", 30))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertIn("p1. 2026-12-01 Вышел Atlas 2 — Стало", self.model.prompts[-1][2])
+
+    def test_the_first_start_does_not_pour_out_the_day(self):
+        self.feed("feed:a", at("08:00"), "Beam утром")
+        self.tick(at("08:02"))
+        with self.archive.db:           # as the digests left it: judged, waiting for the evening
+            self.archive.db.execute("DELETE FROM desk_slots")
+            self.archive.db.execute("""UPDATE assessments SET status='pending',snapshot=json_set(snapshot,'$.status','pending','$.stage','triage')""")
+        self.feed("feed:a", at("09:00"), "Beam до запуска")
+        self.feed("feed:a", at("14:30"), "Beam перед запуском")
+        self.tick(at("15:00"))
+        self.assertEqual(len(self.wire.cards()), 2)
+        self.assertIn("лента началась позже", self.command(
+            self.command("/archive утром", at("15:01"))["reply_markup"]["inline_keyboard"][0][0]["callback_data"], at("15:01"), callback="1")["text"])
+        # A source added later does not bring its history either.
+        self.archive.grant(PROJECT, "feed:new")
+        self.models.allow(PROJECT, "feed:new", providers=[URL])
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:new", run="x", adapter_revision="t:1", observed_at=at("20:00"), compact=True,
+                                 items=[dict(external_id=c, title=f"Beam в {c}", text="", published_at=at(c), source_url=f"https://n.example/{c}")
+                                        for c in ("10:00", "19:00")]))
+        self.tick(at("20:02"))
+        self.assertEqual(len(self.wire.cards()), 3)
+
+    def test_a_break_anywhere_neither_pays_nor_sends_twice_nor_loses(self):
+        for stage in ("choose", "_decide", "write", "_publish"):
+            with self.subTest(stage):
+                self.setUp()
+                self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+                original, seen = getattr(self.desk, stage), []
+
+                def dies(*args, original=original, seen=seen):
+                    seen.append(args)
+                    answer = original(*args)
+                    if len(seen) == 1:
+                        raise KeyboardInterrupt
+                    return answer
+
+                setattr(self.desk, stage, dies)
+                with self.assertRaises(KeyboardInterrupt):
+                    self.tick(at("08:02"))
+                self.restart()
+                self.tick(at("08:04"))
+                self.tick(at("08:06"))
+                self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
+                self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_a_round_that_always_breaks_does_not_stop_the_stream(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.desk.choose = lambda *args: (_ for _ in ()).throw(TypeError())
+        for minute in range(1, 12):
+            try:
+                self.tick(at(f"08:{minute:02}"))
+            except TypeError:
+                pass
+        del self.desk.choose
+        self.feed("feed:a", at("08:20"), "Beam для голоса")
+        self.tick(at("08:22"))
+        self.assertEqual(len(self.wire.cards()), 1)
+
+    def test_a_silent_provider_delays_the_news_and_is_asked_ever_more_rarely(self):
         self.model.fail = "choice"
-        for minute in range(12):
-            self.tick(at(f"10:{minute:02}"))
-        self.assertEqual(self.model.stages().count("choice"), 3)
-        self.assertIn("собирается", self.command("/settings", at("10:12"))["text"])
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        for minute in range(1, 40):
+            self.tick(at(f"08:{minute:02}"))
+        self.assertLessEqual(self.model.stages().count("choice"), 5)
         self.model.fail = None
-        self.tick(at("10:16"))
-        self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+        self.tick(at("09:10"))
+        self.assertIn("Atlas", self.wire.cards()[0]["text"])
 
-    def test_daily_limit_stops_the_models_until_midnight_and_collection_goes_on(self):
-        self.models.budgets(10**12, {PROJECT: 10**12}, daily=1_500_000)
+    def test_cards_without_a_writer_come_in_the_words_of_the_editor(self):
+        self.model.fail = "card"
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("09:00"))
-        self.assertEqual(self.tick(at("10:00"))["stopped"], "budget")
+        for minute in range(1, 59):
+            self.tick(at(f"08:{minute:02}"))
+        self.assertIn("касается работы", self.wire.cards()[0]["text"])
+        self.assertEqual(self.model.stages().count("card"), 4)
+
+    def test_the_cheap_model_takes_over_before_the_money_ends(self):
+        def models(*names):
+            return Models(self.archive, text=[Route(URL, name, "k", 1, 1, keep=keep) for name, keep in names], transport=self.model,
+                          clock=lambda: datetime.fromisoformat(self.now).timestamp())
+        self.models.budgets(10**12, {PROJECT: 10**12}, daily=10_000_000)
+        self.desk.writer = models(("strong", 5_000_000), ("cheap", 0))
+        for hour in (8, 9):
+            self.feed("feed:a", at(f"{hour:02}:00"), f"Beam {'я' * hour}")
+            self.tick(at(f"{hour:02}:02"))
+        self.assertEqual([model for stage, model in self.model.routes if stage == "card"], ["strong", "cheap"])
+        self.assertEqual(len(self.wire.cards()), 2)
+        self.feed("feed:b", at("10:00"), "Вышел Atlas 2")
+        self.models.budgets(10**12, {PROJECT: 10**12}, daily=1)
+        self.assertEqual(self.tick(at("10:02"))["stopped"], "budget")
+        self.assertIn("лимит почти исчерпан", self.command("/settings", at("10:03"))["text"])
+        self.tick(at("00:20", 30))
+        self.models.budgets(10**12, {PROJECT: 10**12}, daily=10_000_000)
+        self.tick(at("01:00", 30))
+        self.assertEqual(len(self.wire.cards()), 3)
+
+    def test_a_pause_costs_nothing_and_loses_nothing(self):
+        self.command("/pause", at("08:00"))
+        self.feed("feed:a", at("08:01"), "Вышел Atlas 2")
+        self.tick(at("08:03"))
         self.assertEqual(self.model.stages(), ["triage"])
-        text = self.command("/settings", at("10:01"))["text"]
-        self.assertIn("Модели сегодня: 1,50 ₽ из 1,50 ₽", text)
-        self.assertIn("лимит почти исчерпан", text)
-        self.feed("feed:a", at("23:30"), "Beam для голоса")
-        self.assertEqual(self.archive.reports(PROJECT)[-1]["accepted"], 1)
-        self.tick(at("09:00", 30))
-        self.assertEqual(self.model.stages(), ["triage", "triage"])
+        self.command("/resume", at("09:00"))
+        self.tick(at("09:01"))
+        self.assertIn("Atlas", self.wire.cards()[-1]["text"])
 
-    def test_late_start_still_delivers_and_a_missed_day_does_not_flood(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("12:30"))
-        self.assertEqual(len(self.wire.sent()), 1)
-        self.feed("feed:a", at("17:00"), "Beam для голоса")
-        self.tick(at("21:30"))
-        self.assertEqual(len(self.wire.sent()), 1)
-
-    def test_a_refused_connection_or_a_rate_limit_delays_the_digest_and_loses_nothing(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+    def test_an_outage_of_telegram_delays_the_news_without_the_sound(self):
+        self.model.story = dict(urgent=9)
+        self.feed("feed:a", at("12:00"), "Вышел Atlas 2")
         self.bot.transport = lambda method, payload: (_ for _ in ()).throw(Later())
-        self.tick(at("10:00"))
+        self.tick(at("12:02"))
         self.bot.transport = self.wire
-        self.tick(at("10:01"))
-        self.assertEqual(len(self.wire.sent()), 2)
+        self.tick(at("12:40"))
+        card, = self.wire.cards()
+        self.assertTrue(card["disable_notification"])
+        self.assertFalse(card["text"].startswith("Срочно"))
 
-    def test_cards_stuck_in_an_outage_do_not_push_out_the_next_digest(self):
-        self.bot.configure(digest_limit=1)
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.now = at("10:00")
-        service.desk_step(self.desk, self.bot, self.now)
-        self.feed("feed:a", at("17:00"), "Beam для голоса")
-        self.tick(at("18:00"))
-        self.assertEqual(len(self.wire.sent()), 2)
+    def test_a_card_without_an_answer_is_looked_for_in_the_chat(self):
+        for lost, copies in (("answer", 1), ("never", 1)):
+            with self.subTest(lost):
+                self.setUp()
+                self.command("/settings", at("07:00"))
+                self.wire.lost = lost
+                self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+                self.tick(at("08:02"))
+                self.wire.lost = None
+                self.command("/settings", at("08:03"))          # a reply must not be taken for the card
+                for clock in ("08:04", "08:05", "08:06"):
+                    self.tick(at(clock))
+                self.assertEqual(sum("Atlas" in m["text"] for m in self.wire.chat.values()), copies)
+                self.assertEqual(self.bot.status(at=at("08:07"))["delivery"], {"sent": 1})
+                self.assertNotIn("Мимо", str(self.wire.chat[2 if lost == "never" else 3]["reply_markup"]))
 
-    def test_a_useless_answer_is_asked_again(self):
+    def test_a_lost_or_useless_answer_is_asked_again(self):
         broken = ('{"title": "обры', '{"error":"try later"}')
-        for stage, answers in dict(choice=(*broken, '{"stories":null}', '{"stories":["Atlas"]}'), card=broken).items():
-            for words in answers:
-                with self.subTest(stage=stage, words=words):
+        for stage, answers in dict(triage=('{"items":[]}',), choice=(*broken, '{"stories":null}', '{"stories":["Atlas"]}', '{"stories":[]}'),
+                                   card=broken).items():
+            for text in answers:
+                with self.subTest(stage=stage, words=text):
                     self.setUp()
                     self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-                    self.model.garbage = {stage: words}
-                    self.assertEqual(self.tick(at("10:00"))["stopped"], "invalid")
+                    self.model.garbage = {stage: text}
+                    self.assertEqual(self.tick(at("08:02"))["stopped"], "invalid")
                     self.model.garbage = {}
-                    self.tick(at("10:06"))
-                    self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+                    self.tick(at("08:06"))
+                    self.assertIn("Atlas", self.wire.cards()[-1]["text"])
 
-    def test_headlines_without_a_verdict_are_read_again(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.model.garbage = {"triage": '{"items":[]}'}
-        self.assertEqual(self.tick(at("09:00"))["stopped"], "invalid")
-        self.model.garbage = {}
-        self.tick(at("10:00"))
-        self.assertEqual(len(self.wire.sent()), 1)
+    def test_a_second_change_of_the_same_price_page_is_news(self):
+        def page(when, price):
+            self.archive.grant("news", "feed:prices")
+            self.models.allow("news", "feed:prices", providers=[URL])
+            self.archive.ingest(dict(schema=1, mode="live", source="feed:prices", run=when, adapter_revision="t:1", observed_at=when,
+                                     items=[dict(external_id=f"p{price}", title="Цены", text="", published_at=when, source_url="https://a.example/pricing",
+                                                 metadata=dict(prices={"Pro": price}, product="Atlas"))]))
+        self.model.story = dict(score=9)
+        page(at("08:00", 28), "$20")
+        for hour, price in ((8, "$25"), (14, "$100")):
+            page(at(f"{hour:02}:00"), price)
+            self.tick(at(f"{hour:02}:02"))
+        self.assertEqual(len(self.wire.cards()), 2)
+        self.assertNotIn("та же ссылка", self.model.prompts[-2][2])
+        self.archive.grant(PROJECT, "feed:a")                   # an article that leads to the same page
+        self.feed("feed:a", at("15:00"), "Atlas дорожает")
+        self.archive.db.execute("UPDATE versions SET content=replace(content,'https://a.example/14','https://a.example/pricing')")
+        self.tick(at("15:02"))
+        self.assertEqual(len(self.wire.cards()), 3)
 
     def test_half_of_a_character_from_a_model_or_a_page_breaks_nothing(self):
         self.model.garbage = {"triage": r'{"items":[{"n":1,"s":9,"why":"\ud83d"}]}'}
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("10:00"))
+        self.tick(at("08:02"))
         self.assertEqual(self.model.stages().count("triage"), 1)
-        self.assertEqual(len(self.wire.sent()), 1)
-
-    def test_a_slot_waits_for_the_first_news(self):
-        self.archive.grant(PROJECT, "feed:a")
-        self.tick(at("10:00"))
-        self.feed("feed:a", at("10:20"), "Вышел Atlas 2")
-        service.desk_step(self.desk, self.bot, at("10:20"), hold=True)
-        self.assertEqual(self.wire.sent(), [])
-        self.tick(at("10:30"))
-        self.assertEqual(len(self.wire.sent()), 1)
-
-    def test_time_inside_the_quiet_hours_is_refused_with_words(self):
-        self.assertIn("попадает в тишину", self.command("/schedule 23:30", at("12:00"))["text"])
-        self.assertIn("ЧЧ:ММ", self.command("/schedule утром", at("12:00"))["text"])
-        self.assertIn("10:00, 18:00", self.command("/settings", at("12:00"))["text"])
-
-    def test_a_page_of_links_is_read_in_time(self):
-        body = "<p>" + "Настоящий текст статьи о выпуске модели. " * 3 + "</p>"
-        text = body + "".join(f'<a href="/{n}">x</a>' for n in range(200_000)) + f'<a href="/{"x" * 5000}">y</a>'
-        with patch.object(article, "request", return_value=("https://a.example/", "text/html", text)):
-            started = time.monotonic()
-            page = article.read("https://a.example/")
-        self.assertLess(time.monotonic() - started, 5)
-        self.assertIn("Настоящий", page["text"])
-        self.assertEqual(len(page["links"]), article.LINKS)
+        self.assertEqual(len(self.wire.cards()), 1)
 
     def test_marks_change_the_card_in_place_and_reach_the_next_choice(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("10:00"))
-        card, = self.wire.sent()
+        self.tick(at("08:02"))
+        card, = self.wire.cards()
         self.assertTrue(all(len(b["callback_data"].encode()) <= 64
                             for row in card["reply_markup"]["inline_keyboard"] for b in row))
         like, miss = card["reply_markup"]["inline_keyboard"][0]
@@ -294,16 +408,16 @@ class DeskTests(Stand):
         self.assertEqual((method, edit["message_id"]), ("editMessageReplyMarkup", 1))
         marked = edit["reply_markup"]["inline_keyboard"][0][1]
         self.assertEqual(marked["text"], "✓ Мимо")
-        self.assertEqual(len(self.wire.sent()), 1)
+        self.assertEqual(len(self.wire.cards()), 1)
         self.feed("feed:a", at("11:00"), "Beam для голоса")
         self.tick(at("12:00"))
-        self.assertIn("m1. мимо: Вышел Atlas 2", self.model.prompts[-1][1])
+        self.assertIn("m1. мимо: Вышел Atlas 2", self.model.prompts[-2][1])
         self.command(marked["callback_data"], at("12:01"), callback="2", message=dict(message_id=1))
         self.assertEqual(self.bot.feedback.list(PROJECT, str(USER), at=at("12:02")), [])
 
     def test_a_refusal_is_explained(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
-        self.tick(at("10:00"))
+        self.tick(at("08:02"))
         self.assertIn("2 из 10: не его тема", self.command("/archive", at("10:05"))["text"])
         found = self.command("/archive пирога", at("10:05"))
         key = found["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
@@ -319,77 +433,26 @@ class DeskTests(Stand):
         self.pages[trap] = dict(url=trap, text="", links=[])
         self.pages["https://dead.example/x"] = dict(url="https://dead.example/x", text="", links=[])
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("09:00"))
+        self.now = at("09:00")
+        self.desk.review(self.now)
         job, = self.desk.since(at("09:01"), status="pending")
-        story = dict(main=job["assessment_id"], also=[], title="Atlas", why="")
+        story = dict(main=job["assessment_id"], also=[], title="Atlas", why="", score=9)
         vendor, post = "https://vendor.example/atlas", "https://x.com/atlas/status/5"
         for numbers, expected in (([2], vendor), ([3], page), ([9], page), (["https://evil.example"], page), (None, page), ([3, 2], vendor),
                                   ([4], post), ([4, 2], post), ([2, 4], vendor), ([5], page), ([1, 4], page)):
             with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", links=numbers)):
-                card = self.desk.write(story, [job], {page: self.pages[page]}, at("09:01"), [])
+                card = self.desk.write(story, [job], {page: self.pages[page]}, [], at("09:01"), [])
             self.assertEqual(card["url"], expected)
 
-    def test_a_detail_of_a_known_story_waits_and_a_strong_fact_does_not(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("10:00"))
-        def answer(number, score):
-            return json.dumps(dict(stories=[dict(main=number, also=[], kind="news", score=score, title="Atlas: новое", why="", sent="p1")]))
-        self.feed("feed:b", at("11:00"), "Atlas в подробностях")
-        self.model.garbage["choice"] = answer(1, 7)
-        self.tick(at("18:01"))
-        self.assertEqual(len(self.wire.sent()), 1)
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive подробностях", at("18:02"))["text"])
-        self.feed("feed:b", at("19:00"), "Atlas стал платным")
-        self.model.garbage["choice"] = answer(1, None)      # without a score the first reading decides, here 9
-        self.tick(at("10:00", 30))
-        self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
-
-    def test_strong_news_without_room_comes_as_lines_under_the_last_card_once(self):
-        self.ideas = 2
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса", "Beam <для> видео")
-        self.model.garbage["choice"] = json.dumps(dict(stories=[dict(main=1, also=[], kind="news", score=9, title="Вышел Atlas 2", why="")],
-                                                       more=[dict(n=2, title="Beam заговорил"), dict(n=3, title="Beam <снимает>"),
-                                                             dict(n=2, title="Ещё раз"), dict(n=1, title="Atlas"), dict(n=77, title="Нет такой"), dict(n=3)]))
-        self.tick(at("10:00"))
-        message, = self.wire.sent()
-        lines = message["text"].partition("Коротко, что ещё было</b>\n")[2].splitlines()
-        self.assertEqual([re.sub("<.*?>", "", line) for line in lines], ["– Beam заговорил", "– Beam &lt;снимает&gt;"])
-        self.assertIn("Пришла одной строкой: «Beam заговорил»", self.command("/archive голоса", at("10:05"))["text"])
-        self.assertNotIn("Beam", self.command("/archive", at("10:06"))["text"])
-        self.model.garbage.clear()
-        self.feed("feed:b", at("12:00"), "Beam получил голос")
-        self.tick(at("18:01"))
-        asked = [user for stage, _, user in self.model.prompts if stage == "choice"]
-        self.assertIn("Beam заговорил", asked[1].partition("Уже приходило")[2])
-        self.assertIn("Beam для голоса", next(user for stage, _, user in reversed(self.model.prompts) if stage == "ideas"))
-        self.feed("feed:a", at("19:00"), "Опять Atlas 2")          # the address of the first card
-        self.model.garbage["choice"] = json.dumps(dict(stories=[], more=[dict(n=1, title="Atlas строкой")]))
-        self.tick(at("10:00", 30))
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive опять", at("10:05", 30))["text"])
-
-    def test_a_withdrawn_source_removes_its_line_and_the_order_survives_a_restart(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.feed("feed:b", at("08:01"), *[f"Beam номер {n}" for n in range(1, 6)])
-        self.model.garbage["choice"] = json.dumps(dict(stories=[dict(main=1, also=[], kind="news", score=9, title="Вышел Atlas 2", why="")],
-                                                       more=[dict(n=n, title=f"Строка {n}") for n in (4, 2, 6, 3, 5)]))
-        self.model.fail = "card"
-        self.tick(at("10:00"))
-        self.model.fail = None
-        self.restart()
-        self.now = at("10:06")
-        service.desk_step(self.desk, self.bot, self.now, ideas=0)
-        job, = self.bot.jobs(self.now, 1, "selected")
-        self.assertEqual(re.findall(r"Строка (\d)", self.bot.card(job)), list("42635"))
-        self.archive.revoke(PROJECT, "feed:b")
-        self.assertNotIn("Строка", self.bot.card(job))
-
-    def test_settings_say_that_the_digest_waits_for_money(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("09:00"))
-        self.models.budgets(10**12, {PROJECT: 10**12}, daily=1)
-        self.tick(at("10:01"))
-        self.assertEqual(self.wire.sent(), [])
-        self.assertIn("10:00: дневной лимит на модели исчерпан", self.command("/settings", at("10:02"))["text"])
+    def test_a_page_of_links_is_read_in_time(self):
+        body = "<p>" + "Настоящий текст статьи о выпуске модели. " * 3 + "</p>"
+        text = body + "".join(f'<a href="/{n}">x</a>' for n in range(200_000)) + f'<a href="/{"x" * 5000}">y</a>'
+        with patch.object(article, "request", return_value=("https://a.example/", "text/html", text)):
+            started = time.monotonic()
+            page = article.read("https://a.example/")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("Настоящий", page["text"])
+        self.assertEqual(len(page["links"]), article.LINKS)
 
 
 class ArticleTests(unittest.TestCase):

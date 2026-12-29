@@ -46,11 +46,12 @@ class LeaseLost(Exception):
 
 
 class Scheduler:
-    def __init__(self, archive, *, clock=time.time, targets=None):
+    def __init__(self, archive, *, clock=time.time, targets=None, brief=False):
         self.archive = archive
         self.db = archive.db
         self.clock = clock
         self.targets = targets
+        self.brief = brief      # keep only the changes of a state: sources are read every minute
         self.db.execute("""
             CREATE TABLE IF NOT EXISTS collection_jobs (
                 source TEXT, mode TEXT, interval INTEGER, overlap INTEGER, due INTEGER,
@@ -69,6 +70,15 @@ class Scheduler:
     def _record(self, source, mode):
         row = self.db.execute("SELECT * FROM collection_jobs WHERE source=? AND mode=?",
                               (source, mode)).fetchone()
+        if self.brief:
+            before = self.db.execute("""SELECT stamp,state FROM collection_states WHERE source=? AND mode=?
+                                        ORDER BY stamp DESC LIMIT 1""", (source, mode)).fetchone()
+            old = json.loads(before["state"]) if before else {}
+            quiet = {"success": "empty"}.get(row["status"], row["status"])
+            if before and quiet == {"success": "empty"}.get(old["status"], old["status"]) and all(
+                    old[key] == row[key] for key in ("limitation", "paused", "stopped", "interval")):
+                self.db.execute("DELETE FROM collection_states WHERE source=? AND mode=? AND stamp=?",
+                                (source, mode, before["stamp"]))
         self.db.execute("INSERT OR REPLACE INTO collection_states VALUES (?,?,?,?)",
                         (source, mode, int(self.clock()), json.dumps(dict(row))))
 

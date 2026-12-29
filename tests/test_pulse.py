@@ -16,8 +16,6 @@ def channel(*posts, name="Канал"):
 
 
 class PulseTests(Stand):
-    ideas = 2
-
     def channel(self, source, body, when, **entry):
         """Read a page the way the collector does."""
         self.archive.grant(PROJECT, source)
@@ -57,71 +55,13 @@ class PulseTests(Stand):
         rows = dict(self.archive.db.execute("SELECT post,views FROM channel_posts WHERE source='feed:a'").fetchall())
         self.assertEqual((rows["9"], rows["10"]), (3000, 2000))
 
-    def test_ideas_come_once_a_day_with_the_fact_the_angle_and_examples(self):
+    def test_topics_that_fail_do_not_burn_money(self):
         self.history()
-        self.channel("feed:own", channel(post(1, "Я уже писал про Beam", 27, "5K", 50)), at("08:00"), role="own")
-        self.feed("feed:n", at("08:00"), "Вышел Atlas 2")
-        self.model.ideas = [dict(n=1, score=8, title="Atlas 2 подешевел", fact="Цена упала <вдвое>", angle="Сравни со своим счётом",
-                                 similar=["k1", "k99"]), dict(n=77, title="Нет такой", fact="x", angle="y")]
-        self.tick(at("10:00"))
-        self.tick(at("10:01"))
-        idea = self.wire.sent()[-1]["text"]
-        self.assertTrue(idea.startswith("Идея поста\n<b>Atlas 2 подешевел</b>\n\nК новости, которая уже приходила: «Вышел Atlas 2»"))
-        self.assertNotIn("вдвое", idea)             # the fact is in the card above
-        with self.archive.db:
-            self.archive.db.execute("UPDATE bot_delivery SET status='failed' WHERE id=1")
-        job, = [j for j in self.bot.jobs(at("10:02"), 1, "selected") if j["profile"] == "ideas"]
-        self.assertIn("упала &lt;вдвое&gt;", self.bot.card(job))
-        with self.archive.db:
-            self.archive.db.execute("UPDATE bot_delivery SET status='sent' WHERE id=1")
-        for words in ("<b>Ракурс:</b> Сравни", "×3,0 к обычному", 'href="https://n.example'):
-            self.assertIn(words, idea)
-        prompt = next(user for stage, _, user in self.model.prompts if stage == "ideas")
-        self.assertIn("(уже пришла карточкой)", prompt)
-        self.assertIn("Автор уже написал:\n– Я уже писал про Beam", prompt)
-        self.assertEqual(len(self.wire.sent()), 2)
-        self.restart()
-        self.tick(at("10:30"))
-        self.tick(at("18:00"))
-        self.assertEqual((len(self.wire.sent()), self.model.stages().count("ideas")), (2, 1))
-        self.assertIn("Atlas 2 подешевел", self.command("/ideas", at("18:01"))["text"])
-        self.assertNotIn("подешевел", self.command("/current", at("18:01"))["text"])
-        self.feed("feed:n", at("08:00", 30), "Beam для голоса")
-        self.tick(at("10:00", 30))
-        prompt = [user for stage, _, user in self.model.prompts if stage == "ideas"][-1]
-        self.assertIn("Уже предлагалось:\n– Atlas 2 подешевел", prompt)
-
-    def test_a_silent_model_does_not_hold_the_digest(self):
-        self.feed("feed:n", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("09:00"))
-        self.model.fail = "ideas"
-        for minute in range(0, 60, 2):
-            self.tick(at(f"10:{minute:02}"))
-        self.assertEqual(len(self.wire.sent()), 1)
-        self.assertEqual(self.model.stages().count("ideas"), 1)
-
-    def test_topics_that_fail_neither_hold_the_ideas_nor_burn_money(self):
-        self.history()
-        self.feed("feed:n", at("08:00"), "Вышел Atlas 2")
-        self.model.ideas = [dict(n=1, score=8, title="Идея", fact="Факт", angle="Ракурс")]
         self.model.garbage = {"topics": "{}"}
         for hour in range(15, 22):
             for minute in range(0, 60, 10):
                 self.tick(at(f"{hour}:{minute:02}"))
         self.assertEqual(self.model.stages().count("topics"), 4)
-        self.assertIn("Идея поста", self.wire.sent()[-1]["text"])
-
-    def test_an_idea_from_a_retelling_leads_to_the_original(self):
-        self.pages["https://github.com/a/b"] = dict(url="https://github.com/a/b", text="Репозиторий", links=[])
-        self.feed("feed:n", at("08:00"), "Beam для голоса")
-        self.channel("feed:a", channel(post(50, 'Atlas, вот код и пример <a href="https://github.com/a/b">тут</a>', 29, "1K", 3)), at("12:30"))
-        self.tick(at("12:40"))
-        event = next(j for j in self.desk.since(at("12:41")) if "Atlas" in j["item"]["title"])
-        idea = dict(title="Идея", fact="Факт", angle="Ракурс", similar=[], score=8, event=event["assessment_id"], link="https://github.com/a/b")
-        with self.archive.db:
-            self.archive.db.execute("INSERT INTO desk_slots VALUES (?,?,?,'open',0,0,'{}')", (PROJECT, "ideas:x", at("12:41")))
-        job, = pulse.Pulse(self.desk)._publish("ideas:x", at("12:41"), dict(calls=[], ideas=[idea]), None)
-        self.assertEqual(job["card"]["url"], "https://github.com/a/b")
 
     def test_an_active_channel_does_not_speak_for_a_topic_and_erased_posts_are_skipped(self):
         row = lambda source, value: dict(source=source, topic="другое", times=value)

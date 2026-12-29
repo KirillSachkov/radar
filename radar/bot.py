@@ -81,7 +81,10 @@ class Bot(Delivery):
             except (Rejected, OSError):
                 pass
         if self.authorized(*self.scope):
-            self.transport("sendMessage", reply)
+            self.note(self.transport("sendMessage", reply), at)
+
+    def note(self, response, at):
+        """A place to remember what else the bot has sent."""
 
     def _route(self, command, callback, at):
         action, _, args = command.strip().lstrip("/").partition(" ")

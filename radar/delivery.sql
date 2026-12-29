@@ -18,3 +18,7 @@ CREATE TABLE IF NOT EXISTS bot_cards (
     PRIMARY KEY (delivery,assessment_id)
 );
 CREATE INDEX IF NOT EXISTS bot_assessment ON bot_cards(assessment_id);
+-- Other messages of the bot. Their numbers tell whether an unconfirmed card has reached the chat.
+CREATE TABLE IF NOT EXISTS bot_replies (
+    project TEXT, recipient INTEGER, message_id INTEGER, at REAL, PRIMARY KEY (project,recipient,message_id)
+);

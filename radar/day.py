@@ -6,14 +6,16 @@ from html import escape
 import json
 from pathlib import Path
 import subprocess
-from urllib.parse import urlsplit
+import time
+from urllib.parse import urljoin, urlsplit
 
 from . import open_api, pages
-from .archive import Archive, utc
+from .archive import Archive, digest, utc
 from .horizon import ROOT, call, job, verify_build, selected
 from .models import Route
 from .open_api import moment
 from .output_site import link, page
+from .source_transport import Transport
 from .sources import collect
 
 PROJECT = "day"
@@ -62,13 +64,68 @@ def refusal(entry):
         return f"тип {entry['type']} не поддержан"
 
 
-def read(entry, *, run, start, end, fixtures=None):
+class Glance:
+    """What each feed answered last. An unchanged list is not taken apart again: that is most of the work.
+
+    Every half hour a feed is read in full anyway, for entries dated a little ahead of the clock."""
+    FULL = 1800
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.seen = clock, {}
+
+    def read(self, entry, *, run, start, end):
+        name, config = entry["name"], horizon_config(entry)
+        fields = dict(source="bot:" + name, run=run, start=start, end=end)
+        last = self.seen.get(name)
+        if last and self.clock() - last["at"] >= self.FULL:
+            last = None
+        url, opened = entry["url"], {}
+        transport = Transport(config, None, fields["source"], start, None, "live")
+        # The feeds know Horizon by this name.
+        headers = {"user-agent": f"Horizon/{selected()['tag'].removeprefix('v')} (+https://github.com/Thysrael/Horizon)", "accept": "*/*"}
+        if last:
+            headers.update({k: v for k, v in (("if-none-match", last["etag"]), ("if-modified-since", last["modified"])) if v})
+        for _ in range(5):
+            parts = urlsplit(url)
+            reply = transport(dict(url=url, path=(parts.path or "/") + ("?" + parts.query if parts.query else ""),
+                                   method="GET", body="", headers=dict(headers)))
+            if reply.get("status_code") == 304 and last:
+                return self.same(fields)
+            if "error" in reply:
+                break
+            opened[url] = reply
+            if reply["status_code"] not in (301, 302, 303, 307, 308) or not reply["headers"].get("location"):
+                break
+            url = urljoin(url, reply["headers"]["location"])
+        if reply.get("status_code") != 200:
+            self.seen.pop(name, None)
+            code = transport.diagnostic.get("http_status")
+            return dict(self.same(fields), status="blocked" if code in {401, 403, 429} else "failure", **transport.diagnostic)
+        body = digest(reply["body"])
+        if last and last["body"] == body:
+            return self.same(fields)
+        self.seen.pop(name, None)
+        packet = collect(config=config, opened=opened, **fields)
+        if packet.get("status", "success") in ("success", "empty"):
+            self.seen[name] = dict(at=self.clock(), body=body, etag=reply["headers"].get("etag"),
+                                   modified=reply["headers"].get("last-modified"))
+        return packet
+
+    @staticmethod
+    def same(fields):
+        return dict(schema=1, mode="live", **fields, observed_at=fields["end"], next_cursor=fields["end"],
+                    adapter_revision="radar:glance:1", access="network", items=[], status="empty")
+
+
+def read(entry, *, run, start, end, fixtures=None, glance=None):
     fields = dict(source="bot:" + entry["name"], run=run, start=start, end=end, fixtures=fixtures)
     try:
         if entry["type"] in open_api.KINDS:
             return open_api.collect(entry, **fields)
         if entry["type"] in pages.KINDS:
             return pages.collect(entry, **fields)
+        if glance and entry["type"] == "rss" and fixtures is None:
+            return glance.read(entry, run=run, start=start, end=end)
         return collect(config=horizon_config(entry), **fields)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # One broken answer must not cost the day of the others.

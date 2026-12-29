@@ -30,6 +30,7 @@ class Route:
     delay: float = 0
     dimensions: int = 0
     options: dict = field(default_factory=dict)
+    keep: int = 0       # money of the day this route leaves for the cheaper ones after it
 
     def __post_init__(self):
         parts = urlsplit(self.url)
@@ -43,6 +44,7 @@ class Route:
                 or not 0 < self.timeout <= 600 or not 0 <= self.delay <= 86400
                 or self.temperature is not None and not 0 <= self.temperature <= 2
                 or any(type(n) is not int or n <= 0 for n in (self.max_tokens, self.parallelism))
+                or type(self.keep) is not int or self.keep < 0
                 or any(p is not None and (type(p) is not int or p < 0)
                        for p in (self.input_price, self.output_price))):
             raise ValueError("Неверные параметры маршрута")
@@ -384,7 +386,7 @@ class Models:
             (*scopes, amount)).fetchone()[0]
         if count != 2:
             return {"status": "budget"}
-        if (left := self.today()["left"]) is not None and left < amount:
+        if (left := self.today()["left"]) is not None and left < amount + (route.keep if route else 0):
             return {"status": "budget"}
         self.db.execute("UPDATE model_limits SET used=used+? WHERE scope IN (?,?)", (amount, *scopes))
         call = self.db.execute("""

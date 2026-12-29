@@ -210,6 +210,13 @@ class Archive:
             if status not in {"success", "empty"}:
                 report["next_cursor"] = self.cursor(*key[:2])
             self.db.execute("UPDATE batches SET report=? WHERE id=?", (encode(report), batch.lastrowid))
+            if packet.get("compact") and not report["accepted"]:
+                # A list read every minute mostly brings nothing. Of such passes in a row only the last one stays.
+                self.db.execute("""
+                    DELETE FROM batches WHERE id=(SELECT max(id) FROM batches WHERE source=? AND mode=? AND id<?)
+                    AND json_extract(report,'$.accepted')=0 AND json_extract(report,'$.status')=?
+                    AND NOT EXISTS (SELECT 1 FROM observations o WHERE o.batch_id=batches.id)""",
+                    (*key[:2], batch.lastrowid, status))
             if status not in {"success", "empty"} or "next_cursor" not in packet:
                 return report
             if before_cursor is not None:
