@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import utc
 from .bot import Bot
-from .buzz import Buzz, allowed, loud, told
+from .buzz import Buzz, allowed, began, loud, told
 from .delivery import Later, Rejected
 from .events import moment
 from .pulse import Pulse, solid, times
@@ -82,15 +82,19 @@ class Reader(Bot):
             return
         self.listened = moment(at)
         view = Buzz(self.db, self.project).look(at)
-        for row in self.db.execute("""SELECT id,message_id FROM bot_delivery WHERE project=? AND recipient=? AND status='sent'
-                                      AND message_id>0 AND attempted>=? ORDER BY id""",
-                                   (*self.scope, moment(at).timestamp() - HEARD)).fetchall():
-            job = next(iter(self._cards(row["id"])), None)
-            if not job or job["profile"] != "desk" or "card" not in job:
-                continue
-            old = self.store.get(self.project, job["card"]["before"]) if job["card"].get("before") else None
-            voices = view.about([job.get("event")], {job["assessment_id"]}, old and old["at"])
-            if not loud(voices) or len(voices["channels"]) <= len(job["card"].get("buzz", {}).get("channels", ())):
+        rows = self.db.execute("""SELECT id,message_id FROM bot_delivery WHERE project=? AND recipient=? AND status='sent'
+                                  AND message_id>0 AND attempted>=? ORDER BY id""",
+                               (*self.scope, moment(at).timestamp() - HEARD)).fetchall()
+        jobs = [(row, job) for row in rows for job in self._cards(row["id"])[:1] if job["profile"] == "desk" and "card" in job]
+        follow = {}
+        for _, job in jobs:
+            if before := job["card"].get("before"):
+                follow[before] = min(follow.get(before, began(job)), began(job), key=moment)
+        for row, job in jobs:
+            key, card = job["assessment_id"], job["card"]
+            voices = view.about([job.get("event")], {key}, began(job) if card.get("before") else None, follow.get(key))
+            known = allowed(self.db, self.project, card["buzz"])["channels"] if card.get("buzz") else ()
+            if not loud(voices) or len(voices["channels"]) <= len(known):
                 continue
             job["card"]["buzz"] = voices
             message = self.message([job], at=at)

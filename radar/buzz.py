@@ -73,6 +73,11 @@ def told(found):
     return text + "."
 
 
+def began(job):
+    """The first publication of a story that became a card."""
+    return min((e["published_at"] for e in job["change"]["evidence"]), key=moment)
+
+
 def allowed(db, project, found):
     """A withdrawn channel is not named any more, also in a card that came with it."""
     names = {source: name for source, name in found["channels"].items()
@@ -125,16 +130,15 @@ class View:
         weight = lambda words: sum(log(1 + (self.total or 1) / self.often.get(word, 1)) for word in words)
         return 2 * weight(one & other) / (weight(one) + weight(other)) >= SAME
 
-    def about(self, events, stories=(), after=None):
+    def about(self, events, stories=(), after=None, until=None):
         """Channels that wrote about any of these events or were joined with these stories by the editor.
 
-        A continuation has its own noise: what was written before the previous card belongs to that card."""
+        A story and its continuation often have one key, so by the key a post belongs to the part it followed."""
         best, names = defaultdict(float), {}
         for post in self.posts:
-            if after and moment(post["at"]) <= moment(after):
-                continue
+            timely = (not after or moment(post["at"]) >= moment(after)) and (not until or moment(post["at"]) < moment(until))
             if (post["assessment_id"] in stories or post["story"] in stories
-                    or any(self.alike(post["event"], event) for event in events if event)):
+                    or timely and any(self.alike(post["event"], event) for event in events if event)):
                 names.setdefault(post["source"], post["channel"])
                 best[post["source"]] = max(best[post["source"]], post["times"])
         top = max(best, key=best.get, default=None)

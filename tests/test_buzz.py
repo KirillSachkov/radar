@@ -88,16 +88,26 @@ class BuzzTests(test_pulse.PulseTests):
         job, = self.desk.since(at("12:15"), status="selected")
         self.assertIn("Об этом пишут 3 канала: Канал a, Канал c, Канал d.", self.bot.card(job))
 
-    def test_a_continuation_counts_only_what_came_after_the_previous_card(self):
+    def test_a_story_and_its_continuation_count_their_own_channels(self):
         self.model.events = {"Atlas": dict(e="vendor-atlas-2-release"), "Атлас": dict(e="vendor-atlas-2-release", s=3)}
-        for name in ("site", *"abc"):
-            self.feed("feed:site", at("12:00"), "Вышел Atlas 2") if name == "site" else self.say(name, "Атлас вышел у всех", at("12:10"))
-            self.tick(at("12:02") if name == "site" else at("12:12"))
+        def say(names, clock, first):
+            for name in names:
+                body = post(first, "Атлас обсуждают все", 29, "1K", 9).replace("T09:00:00", f"T{int(clock[:2]) - 3:02}{clock[2:]}:00")
+                self.channel(f"feed:{name}", channel(body, name="Канал " + name), at(clock))
+            self.tick(at(clock[:-1] + "2"))
+        self.feed("feed:site", at("12:00"), "Вышел Atlas 2")
+        self.tick(at("12:02"))
+        say("abc", "12:20", 1)
         self.model.story = dict(sent="p1", fresh="Atlas закрыли", score=9, title="Atlas закрыли")
         self.feed("feed:site", at("13:00"), "Atlas закрывают для всех")
         self.tick(at("13:02"))
         self.assertIn("Продолжение", self.wire.cards()[-1]["text"])
         self.assertNotIn("Почему шумят", self.wire.cards()[-1]["text"])
+        say("defg", "13:20", 2)
+        edits = [(edit["message_id"], edit["text"]) for method, edit in self.wire.calls if method == "editMessageText"]
+        self.assertEqual([number for number, _ in edits], [1, 2])
+        self.assertIn("пишут 3 канала", edits[0][1])
+        self.assertIn("пишут 4 канала", edits[1][1])
 
     def test_a_card_offers_a_post_or_a_video_only_when_there_is_an_occasion(self):
         for page, line in ((dict(angle={"for": "video", "text": "Собрать одно <приложение> в обеих"}), "<b>Для видео:</b> Собрать одно &lt;приложение&gt; в обеих"),

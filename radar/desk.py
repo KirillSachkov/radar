@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from . import article
 from .archive import digest, encode, utc
 from .assessments import Assessments
-from .buzz import Buzz, key as named, loud, times
+from .buzz import Buzz, began, key as named, loud, times
 from .events import moment
 from .feedback import Feedback
 from .models import ZONE
@@ -773,11 +773,6 @@ class Desk:
         self._finish(job, status="rejected", stage="repeat", merged_into=before, swayed=None,
                      reason=f'Уже приходило: «{old["card"]["title"]}»' if old else "Уже приходило")
 
-    def earlier(self, card):
-        """When the previous card of a continued story came."""
-        old = self.store.get(self.project, card["before"]) if card.get("before") else None
-        return old and old["at"]
-
     def _publish(self, slot, at, progress, story, jobs, on_saved):
         """One story and its message leave in one transaction. A second call finds nothing to do."""
         job, card = jobs[story["main"]], progress["cards"][story["main"]]
@@ -798,7 +793,7 @@ class Desk:
                 e for other in also for e in other["change"]["evidence"]])
             self.store.depend(job, [other["version_id"] for other in also])
             voices = self.buzz.look(at).about([job.get("event")], {one["assessment_id"] for one in [job, *also]},
-                                               self.earlier(card))
+                                               began(job) if card.get("before") else None)
             if loud(voices):
                 card["buzz"] = voices
             self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at, score=story["score"],
