@@ -6,7 +6,7 @@ host=$1
 want=${2:-HEAD}
 if [ "$want" != rollback ]; then
     sha=$(git rev-parse "$want^{commit}")
-    git archive "$sha" | ssh "$host" "set -eu; d=/opt/radar/releases/$sha; [ -d \$d ] && { cat >/dev/null; exit; }; rm -rf \$d.new; mkdir -p \$d.new; tar -x -C \$d.new; mv \$d.new \$d"
+    git archive "$sha" | ssh "$host" "set -eu; umask 022; d=/opt/radar/releases/$sha; [ -d \$d ] && { cat >/dev/null; exit; }; rm -rf \$d.new; mkdir -p \$d.new; tar -x -C \$d.new; mv \$d.new \$d"
 else
     sha=rollback
 fi
@@ -15,6 +15,7 @@ set -eu
 root=/opt/radar
 id radar >/dev/null 2>&1 || useradd --system --home-dir /var/lib/radar --shell /usr/sbin/nologin radar
 install -d -o radar -g radar -m 700 /var/lib/radar /var/lib/radar/backup
+install -d -m 755 $root $root/releases
 install -d -o radar -g radar $root/horizon
 install -d -o root -g radar -m 750 /etc/radar
 for file in collect bot; do [ -f /etc/radar/$file.env ] || { echo "Нет /etc/radar/$file.env"; exit 1; }; done
