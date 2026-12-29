@@ -210,16 +210,18 @@ def desk_step(editor, bot, at, *, hold=False, ideas=2):
     if editor.idle_until:
         return report
     pulse = Pulse(editor)
+    done = slot and editor.slot(utc(slot.isoformat()))
     try:
-        report["sorted"] = pulse.sort(at)
-        done = slot and editor.slot(utc(slot.isoformat()))
         if done and done["state"] == "done" and moment(at) - slot < GRACE:
             # The first digest of a day brings the ideas for its posts.
             found = pulse.step(at, slot.date().isoformat(), limit=ideas, on_saved=bot.on_saved)
             report["ideas"] = found and len(found)
     except Paused as stop:
-        report["stopped"] = str(stop)
-        editor.rest(at, True)
+        report["ideas"] = str(stop)
+    try:
+        report["sorted"] = pulse.sort(at)
+    except Paused as stop:
+        report["sorted"] = str(stop)
     return report
 
 

@@ -90,7 +90,38 @@ class PulseTests(Stand):
         for minute in range(0, 60, 2):
             self.tick(at(f"10:{minute:02}"))
         self.assertEqual(len(self.wire.sent()), 1)
-        self.assertEqual(self.model.stages().count("ideas"), 3)
+        self.assertEqual(self.model.stages().count("ideas"), 1)
+
+    def test_topics_that_fail_neither_hold_the_ideas_nor_burn_money(self):
+        self.history()
+        self.feed("feed:n", at("08:00"), "Вышел Atlas 2")
+        self.model.ideas = [dict(n=1, score=8, title="Идея", fact="Факт", angle="Ракурс")]
+        self.model.garbage = {"topics": "{}"}
+        for hour in range(15, 22):
+            for minute in range(0, 60, 10):
+                self.tick(at(f"{hour}:{minute:02}"))
+        self.assertEqual(self.model.stages().count("topics"), 4)
+        self.assertIn("Идея поста", self.wire.sent()[-1]["text"])
+
+    def test_an_idea_from_a_retelling_leads_to_the_original(self):
+        self.pages["https://github.com/a/b"] = dict(url="https://github.com/a/b", text="Репозиторий", links=[])
+        self.feed("feed:n", at("08:00"), "Beam для голоса")
+        self.channel("feed:a", channel(post(50, 'Atlas, вот код и пример <a href="https://github.com/a/b">тут</a>', 29, "1K", 3)), at("12:30"))
+        self.tick(at("12:40"))
+        event = next(j for j in self.desk.since(at("12:41")) if "Atlas" in j["item"]["title"])
+        idea = dict(title="Идея", fact="Факт", angle="Ракурс", similar=[], score=8, event=event["assessment_id"], link="https://github.com/a/b")
+        with self.archive.db:
+            self.archive.db.execute("INSERT INTO desk_slots VALUES (?,?,?,'open',0,0,'{}')", (PROJECT, "ideas:x", at("12:41")))
+        job, = pulse.Pulse(self.desk)._publish("ideas:x", at("12:41"), dict(calls=[], ideas=[idea]), None)
+        self.assertEqual(job["card"]["url"], "https://github.com/a/b")
+
+    def test_an_active_channel_does_not_speak_for_a_topic_and_erased_posts_are_skipped(self):
+        row = lambda source, value: dict(source=source, topic="другое", times=value)
+        topic, = pulse.Pulse(self.desk).topics([row("a", 2.5)] * 20 + [row("b", .9), row("c", .8)])
+        self.assertEqual((topic["times"], topic["posts"], topic["channels"]), (.9, 22, 3))
+        self.history()
+        self.archive.erase("feed:a", "9")
+        self.assertIn("Что заходит", self.command("/channels", at("15:01"))["text"])
 
 
 if __name__ == "__main__":

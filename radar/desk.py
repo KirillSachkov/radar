@@ -137,6 +137,7 @@ class Desk:
         self.db.executescript(Path(__file__).with_name("desk.sql").read_text())
         self.revision = digest([TRIAGE, CHOICE, CARD, interests])
         self.idle_until, self.failures = None, 0
+        self.sorting = None, 0      # when the topics of channel posts may be asked again, and failures in a row
 
     # Snapshots
 

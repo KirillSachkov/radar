@@ -225,11 +225,11 @@ class Reader(Bot):
         pulse = Pulse(self)
         posts = pulse.response(at)
         if not posts:
-            return self._reply("Каналы читаются, но сравнивать пока нечего: нужно хотя бы пять постов канала старше суток.")
+            return self._reply("Каналы читаются, но сравнивать пока нечего: нужно хотя бы пять постов канала старше полутора суток.")
         groups = pulse.topics(posts)
         since = min(post["published_at"] for post in posts)
         lines = [f'<b>Что заходит в каналах</b>\nПостов: {len(posts)}, каналов: {len({p["source"] for p in posts})}, '
-                 f'с {self.when(since, True)}. Без рекламы, пост старше суток.',
+                 f'с {self.when(since, True)}. Без рекламы, пост старше полутора суток.',
                  "×1,0 – обычный отклик своего канала: среднее по просмотрам и реакциям."]
         for title, chosen in (("Темы", [t for t in groups if solid(t)]), ("Мало данных", [t for t in groups if not solid(t)])):
             if chosen:
