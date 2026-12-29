@@ -214,8 +214,9 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(len(self.wire.sent()), 2)
 
     def test_a_useless_answer_is_asked_again(self):
-        for stage in ("choice", "card"):
-            for number, words in enumerate(('{"title": "обры', '{"error":"try later"}')):
+        broken = ('{"title": "обры', '{"error":"try later"}')
+        for stage, answers in dict(choice=(*broken, '{"stories":null}', '{"stories":["Atlas"]}'), card=broken).items():
+            for words in answers:
                 with self.subTest(stage=stage, words=words):
                     self.setUp()
                     self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
@@ -224,6 +225,14 @@ class DeskTests(unittest.TestCase):
                     self.model.garbage = {}
                     self.tick(at("10:06"))
                     self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+
+    def test_headlines_without_a_verdict_are_read_again(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.model.garbage = {"triage": '{"items":[]}'}
+        self.assertEqual(self.tick(at("09:00"))["stopped"], "invalid")
+        self.model.garbage = {}
+        self.tick(at("10:00"))
+        self.assertEqual(len(self.wire.sent()), 1)
 
     def test_half_of_a_character_from_a_model_or_a_page_breaks_nothing(self):
         self.model.garbage = {"triage": r'{"items":[{"n":1,"s":9,"why":"\ud83d"}]}'}

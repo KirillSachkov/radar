@@ -90,6 +90,19 @@ def rows(value, key):
     return [row for row in found if isinstance(row, dict)] if isinstance(found, list) else []
 
 
+def judged(answer):
+    return any("n" in row for row in rows(answer, "items"))
+
+
+def edited(answer):
+    """No stories is a decision of the editor, stories without a main publication are not."""
+    return answer.get("stories") == [] or any("main" in row for row in rows(answer, "stories"))
+
+
+def written(answer):
+    return isinstance(answer.get("what"), str) and bool(answer["what"].strip())
+
+
 def score(value):
     return max(0, min(10, value)) if type(value) in (int, float) else None
 
@@ -147,8 +160,8 @@ class Desk:
             text += "\n\nПоследние отметки читателя, они важнее описания:\n" + "\n".join(marks)
         return text
 
-    def _ask(self, models, stage, key, system, prompt, jobs, at, calls, context=""):
-        """An answer without its key is worth nothing: the next attempt must be a new request."""
+    def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context=""):
+        """A useless answer is dropped: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
         reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + self.taste(at),
@@ -158,7 +171,7 @@ class Desk:
         if reply["status"] not in ("ok", "invalid"):
             raise Paused(reply["status"])
         answer = parse(value)
-        if key not in answer:
+        if not useful(answer):
             if reply["status"] == "ok":
                 models.forget(reply["key"])
             return {}
@@ -212,7 +225,7 @@ class Desk:
                 if not asked:
                     break
                 prompt = "\n".join(line(n, job) for n, job in enumerate(asked, 1))
-                answer = self._ask(self.reader, "triage", "items", TRIAGE, prompt, asked, at, calls, attempt)
+                answer = self._ask(self.reader, "triage", judged, TRIAGE, prompt, asked, at, calls, attempt)
                 if not answer and self.failures < 2:
                     raise Paused("invalid")
                 for verdict in rows(answer, "items"):
@@ -264,8 +277,8 @@ class Desk:
         if past:
             prompt += "\n\nУже приходило:\n" + "\n".join(
                 f'p{n}. {job["at"][:10]} {job["card"]["title"]}' for n, job in enumerate(past, 1))
-        answer = self._ask(self.editor, "choice", "stories", CHOICE.format(limit=limit), prompt, jobs, at, calls)
-        if not isinstance(answer.get("stories"), list):
+        answer = self._ask(self.editor, "choice", edited, CHOICE.format(limit=limit), prompt, jobs, at, calls)
+        if not answer:
             raise Paused("invalid")
         taken, stories = set(), []
 
@@ -311,7 +324,7 @@ class Desk:
                          + (page["text"] or job["item"]["text"]))
         prompt = (f'Событие: {story["title"]}\nПочему выбрано: {story["why"]}\n\nМатериалы:\n\n' + "\n\n".join(texts)
                   + "\n\nАдреса:\n" + "\n".join(f"{n}. {link}" for n, link in enumerate(links, 1)))
-        answer = self._ask(self.editor, "card", "what", CARD, prompt, [job for job, _ in pages], at, calls,
+        answer = self._ask(self.editor, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
                            story["main"][:16])
         if not answer:
             raise Paused("invalid")

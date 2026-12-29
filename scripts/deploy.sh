@@ -37,7 +37,7 @@ restore() {
     code=$?
     [ $code -eq 0 ] && return
     echo "Не вышло, возвращаю прежнюю версию" >&2
-    [ -n "$now" ] && cd "$now" && apply apply && systemctl start radar-collect radar-bot
+    [ -n "$now" ] && ln -sfn "$now" $root/current && cd "$now" && apply apply && systemctl start radar-collect radar-bot
     exit $code
 }
 trap restore EXIT
@@ -49,13 +49,13 @@ if [ -f $db ]; then
     as python3 -m radar.service --db $db backup --to /var/lib/radar/backup/before-$(date +%Y%m%d-%H%M%S).db
 fi
 apply $command
-trap - EXIT
 [ -z "$now" ] || [ "$now" = "$release" ] || basename "$now" > $root/previous
 ln -sfn "$release" $root/current
 cp deploy/radar-*.service deploy/radar-*.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable -q radar-collect radar-bot radar-backup.timer
 systemctl restart radar-collect radar-bot radar-backup.timer
+trap - EXIT
 sleep 8
 for unit in radar-collect radar-bot; do
     systemctl is-active -q $unit || { echo "$unit не работает: journalctl -u $unit"; exit 1; }
