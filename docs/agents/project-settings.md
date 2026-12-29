@@ -21,9 +21,10 @@ Full here even in a draft: source credentials, access of one project to the data
 
 ## The owner decides also
 
-- The daily limit of money for models. Until it is named there are no paid calls; within it they need no question.
+- The daily limit of money for models: 100 ₽ since 29.12.2026, within it paid calls need no question. A good selection matters more than a low bill: needing more → ask with numbers, what gets better and what it costs.
 - Open sources without an account may be read into a local file at any time.
-- New subscriptions, private channels, a server, any recipient other than a local file.
+- New paid subscriptions, private channels, a login to Telegram as the owner, any recipient other than the owner.
+- Messages of the new bot to the owner and running it on the server beside ai-news-bot are decided already, 29.12.2026.
 - A request to discuss, plan or prepare a spec does not start implementation.
 
 ## Release
