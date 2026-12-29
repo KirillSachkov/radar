@@ -82,6 +82,8 @@ class Reader(Bot):
         for row in self.db.execute("""
                 SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND attempted>? AND status IN ('unknown','sending')
                 ORDER BY id""", (*self.scope, now - self.max_age.total_seconds())).fetchall():
+            if not self.db.execute("SELECT 1 FROM bot_delivery WHERE id=? AND status IN ('unknown','sending')", (row["id"],)).fetchone():
+                continue        # The search for another card has met it
             age = now - row["attempted"]
             if age < (60 if row["status"] == "unknown" else 120):
                 return False
@@ -100,13 +102,21 @@ class Reader(Bot):
         """The number of a card in the chat, 0 when it is not there, None when Telegram does not tell.
 
         Telegram numbers the messages of a chat in order. The buttons of the card are set again on the numbers after
-        the last one known before it. Telegram returns the message it changed, and its text tells whose it is."""
+        the last one known before it. Telegram returns the message it changed, and its text tells whose it is:
+        this card, another one without an answer, or something else."""
         known = """SELECT message_id,at FROM bot_replies WHERE project=? AND recipient=?
                    UNION SELECT message_id,attempted FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0"""
         numbers = self.db.execute(known, self.scope * 2).fetchall()
         taken = {n for n, _ in numbers}
         number, missing = max((n for n, when in numbers if when <= row["attempted"]), default=0), 0
         rows = self.keyboard(job["assessment_id"][:32], at)
+        others = {other: cards[0] for other, in self.db.execute("""
+            SELECT id FROM bot_delivery WHERE project=? AND recipient=? AND status IN ('unknown','sending') AND id<>?""",
+            (*self.scope, row["id"])).fetchall() if (cards := self._cards(other))}
+
+        def shows(text, job):
+            # A list of news has the title too, but not at the top and without the story.
+            return job["card"]["title"] in text.split("\n")[:2] and job["card"]["what"] in text
 
         def put(rows):
             return self.transport("editMessageReplyMarkup", dict(
@@ -128,10 +138,17 @@ class Reader(Bot):
                     put(rows)
                 if not isinstance(answer, dict):
                     return None
-                if job["card"]["title"] in (answer.get("text") or ""):
+                text = answer.get("text") or ""
+                if shows(text, job):
                     return number
-                self.note(dict(message_id=number), at)
-                put([])                 # Marks under another message would go to this card
+                other = next((key for key, card in others.items() if shows(text, card)), None)
+                # Marks under another message must not go to this card.
+                put(self.keyboard(others[other]["assessment_id"][:32], at) if other else [])
+                if other:
+                    with self.db:
+                        self.db.execute("UPDATE bot_delivery SET status='sent',message_id=? WHERE id=?", (number, other))
+                else:
+                    self.note(dict(message_id=number), at)
             except Later:
                 return None
             except Rejected as refusal:

@@ -410,7 +410,7 @@ class StreamTests(Stand):
         self.feed("feed:a", at("08:00"), "Яд")
         for minute in range(1, 60):
             self.tick(at(f"08:{minute:02}"))
-        self.assertLessEqual(self.model.stages().count("triage"), 3)
+        self.assertLessEqual(self.model.stages().count("triage"), 4)      # one more try in half an hour
         self.feed("feed:b", at("09:00"), "Beam для голоса")
         self.tick(at("09:01"))
         self.assertEqual(len(self.wire.cards()), 1)
@@ -428,9 +428,43 @@ class StreamTests(Stand):
                     # A useless answer about headlines is cheap, and a few smaller questions may find its cause.
                     self.assertLess(self.model.stages().count(stage), 150 if stage == "triage" and not silent else 25)
                     self.model.fail, self.model.garbage = None, {}
-                    for minute in range(0, 59):
-                        self.tick(at(f"15:{minute:02}"))
+                    for minute in range(0, 90):     # nothing new comes to show that the model is well
+                        self.tick(at(f"{15 + minute // 60}:{minute % 60:02}"))
                     self.assertEqual(len(self.wire.cards()), 40 if stage == "triage" else 12)
+
+    def test_after_a_long_outage_of_telegram_every_card_is_in_the_chat_once(self):
+        for lost in (["never", "answer"], ["answer", "never"], ["never", "never"], ["answer", "answer"]):
+            with self.subTest(lost=lost):
+                self.setUp()
+                self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+                self.wire.lost, down = list(lost), [True]
+
+                def broken(method, payload):
+                    if method == "editMessageReplyMarkup" and down[0]:
+                        raise OSError
+                    return self.wire(method, payload)
+
+                self.bot.transport = broken
+                for minute in range(2, 30):         # the search fails for longer than the stream waits for it
+                    self.tick(at(f"08:{minute:02}"))
+                down[0] = False
+                for minute in range(30, 40):
+                    self.tick(at(f"08:{minute:02}"))
+                self.assertEqual(sorted(re.findall("Atlas|Beam", " ".join(m["text"] for m in self.wire.chat.values()))), ["Atlas", "Beam"])
+                for message in self.wire.chat.values():
+                    self.assertIn("miss ", str(message["reply_markup"]))
+                self.assertEqual(len({str(m["reply_markup"]) for m in self.wire.chat.values()}), 2)
+
+    def test_a_list_with_the_title_is_not_taken_for_the_card(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.wire.lost = ["never", "answer"]
+        self.tick(at("08:02"))
+        with self.assertRaises(OSError):
+            self.command("/current", at("08:02"))
+        self.assertIn("Atlas", self.wire.chat[1]["text"])
+        for minute in range(3, 9):
+            self.tick(at(f"08:{minute:02}"))
+        self.assertEqual(sum("Чем полезно" in m["text"] for m in self.wire.chat.values()), 1)
 
     def test_a_search_for_a_card_that_broke_off_starts_over(self):
         for broken in (Later, OSError):
