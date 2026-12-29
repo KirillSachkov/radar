@@ -48,7 +48,7 @@ class MemoryTests(Stand):
         for row in found["reply_markup"]["inline_keyboard"][0]:
             self.command(row["callback_data"], at("08:04"), callback=row["text"])
         self.assertTrue(any("Прислал прежний бот 20 декабря" in call["text"] for call in self.wire.sent()))
-        # The same publication from the same feed: the address decides, whatever the editor says.
+        # The same publication from the same feed: the address tells, when the editor took it for a new story.
         self.model.story = dict(score=9)
         self.archive.db.execute("UPDATE assessments SET at='2026-12-28T20:00:00' WHERE status='carried'")
         self.archive.db.execute("""UPDATE assessments SET snapshot=json_set(snapshot,'$.at','2026-12-28T20:00:00Z','$.source','feed:lab',
