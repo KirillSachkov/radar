@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import utc
 from .bot import Bot
-from .buzz import Buzz, loud, told
+from .buzz import Buzz, allowed, loud, told
 from .delivery import Later, Rejected
 from .events import moment
 from .pulse import Pulse, solid, times
@@ -88,7 +88,8 @@ class Reader(Bot):
             job = next(iter(self._cards(row["id"])), None)
             if not job or job["profile"] != "desk" or "card" not in job:
                 continue
-            voices = view.about([job.get("event")], {job["assessment_id"]})
+            old = self.store.get(self.project, job["card"]["before"]) if job["card"].get("before") else None
+            voices = view.about([job.get("event")], {job["assessment_id"]}, old and old["at"])
             if not loud(voices) or len(voices["channels"]) <= len(job["card"].get("buzz", {}).get("channels", ())):
                 continue
             job["card"]["buzz"] = voices
@@ -277,8 +278,10 @@ class Reader(Bot):
         lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
         if card.get("try"):
             lines.append(f'<b>Как проверить:</b> {escape(card["try"])}')
-        if card.get("buzz"):
-            lines.append(f'<b>Почему шумят:</b> {escape(card["stir"].rstrip(" .") + ". " if card.get("stir") else "")}{escape(told(card["buzz"]))}')
+        if card.get("buzz") and loud(voices := allowed(self.db, self.project, card["buzz"])):
+            stir = card.get("stir", "")
+            stir += "" if not stir or stir[-1] in ".!?…" else "."
+            lines.append(f'<b>Почему шумят:</b> {escape(f"{stir} {told(voices)}".strip())}')
         if card.get("angle"):
             lines.append(f'<b>{"Для видео" if card["angle"]["for"] == "video" else "Для поста"}:</b> {escape(card["angle"]["text"])}')
         if card.get("doubt"):

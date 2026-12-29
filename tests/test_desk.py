@@ -13,6 +13,7 @@ from radar.delivery import Later, Rejected
 from radar.desk import Desk
 from radar.models import Models, Route
 from radar.reader import Reader
+from radar.telegram import METHODS
 
 USER, PROJECT, URL = 123456, "news", "https://models.example/v1"
 MSK = timezone(timedelta(hours=3))
@@ -79,6 +80,8 @@ class Wire:
         self.calls, self.chat, self.lost = [], {}, None
 
     def __call__(self, method, payload):
+        if method not in METHODS:
+            raise ValueError(method)            # as the real transport does
         self.calls.append((method, payload))
         if method == "sendMessage":
             lost = self.lost.pop(0) if isinstance(self.lost, list) and self.lost else self.lost

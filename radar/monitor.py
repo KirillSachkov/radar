@@ -12,7 +12,7 @@ import time
 from . import Archive
 from .archive import utc
 from .horizon import rss_packet
-from .scheduler import Scheduler
+from .scheduler import Scheduler, iso
 
 
 def timestamp(text):
@@ -46,7 +46,11 @@ def collect(inputs, job, archive, glance=None):
     options = inputs[job.source, job.mode]
     if isinstance(options, dict) and "entry" in options:
         from . import day
-        packet = day.read(options["entry"], run=job.run, start=job.start, end=job.end, fixtures=options.get("fixtures"),
+        start = job.start
+        if options["entry"].get("role") == "own":
+            # What the reader published in a month tells his subjects, so the window is wider than that of news.
+            start = min(start, iso(datetime.fromisoformat(job.end.replace("Z", "+00:00")).timestamp() - 30 * 86400))
+        packet = day.read(options["entry"], run=job.run, start=start, end=job.end, fixtures=options.get("fixtures"),
                           glance=glance)
         packet = {**packet, "source": job.source, "observed_at": job.observed_at, "compact": True}
         if options["entry"]["type"] == "telegram_web":

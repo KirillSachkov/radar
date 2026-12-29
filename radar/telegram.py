@@ -11,6 +11,9 @@ def connect():
     return HTTPSConnection("api.telegram.org", timeout=25)
 
 
+METHODS = ("getUpdates", "sendMessage", "answerCallbackQuery", "editMessageReplyMarkup", "editMessageText")
+
+
 class Telegram:
     def __init__(self, token, *, connection=connect):
         if not re.fullmatch(r"[0-9]+:[a-zA-Z0-9_-]+", token):
@@ -20,7 +23,7 @@ class Telegram:
         self.retry_at = 0
 
     def __call__(self, method, payload):
-        if method not in ("getUpdates", "sendMessage", "answerCallbackQuery", "editMessageReplyMarkup"):
+        if method not in METHODS:
             raise ValueError("Недопустимый метод")
         if time.monotonic() < self.retry_at:
             raise Later

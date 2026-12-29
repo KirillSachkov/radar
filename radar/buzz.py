@@ -15,6 +15,7 @@ from .events import moment
 PERIOD = timedelta(days=30)
 YOUNG = timedelta(hours=36)     # a younger post is still collecting its views
 NORM = 5                        # posts a channel needs before its usual response is known
+TOP = 10                        # a stronger response is an outside push, not the readers of the channel
 SAME = .65                      # likeness of two keys that name one event
 SPAN = timedelta(days=3)        # posts of one story lie this close to now
 LOUD = 3                        # channels that make a story loud
@@ -32,7 +33,7 @@ def norms(posts):
 
 def shares(post, norm):
     """The response of a post against the usual one of its channel: views and reactions weigh the same."""
-    found = [min(10, post[name] / norm[name]) for name in norm if norm[name]] if norm else []
+    found = [min(TOP, post[name] / norm[name]) for name in norm if norm[name]] if norm else []
     return sum(found) / len(found) if found else None
 
 
@@ -64,11 +65,19 @@ def count(number):
 
 def told(found):
     """The numbers for a person. Nothing here comes from a model."""
-    names, more = found["channels"][:3], len(found["channels"]) - 3
-    text = f'Об этом {"пишет" if len(found["channels"]) == 1 else "пишут"} {count(len(found["channels"]))}: {", ".join(names)}' + (f" и ещё {more}" if more > 0 else "")
+    names, more = list(found["channels"].values())[:3], len(found["channels"]) - 3
+    single = len(found["channels"]) % 10 == 1 and len(found["channels"]) % 100 != 11
+    text = f'Об этом {"пишет" if single else "пишут"} {count(len(found["channels"]))}: {", ".join(names)}' + (f" и ещё {more}" if more > 0 else "")
     if found["times"] >= LIVELY:
-        text += f'. Отклик у «{found["top"]}» – {times(found["times"])} к обычному'
+        text += f'. Отклик у «{found["channels"][found["top"]]}» – {"больше " if found["times"] >= TOP else ""}{times(found["times"])} к обычному'
     return text + "."
+
+
+def allowed(db, project, found):
+    """A withdrawn channel is not named any more, also in a card that came with it."""
+    names = {source: name for source, name in found["channels"].items()
+             if db.execute("SELECT 1 FROM grants WHERE project=? AND source=?", (project, source)).fetchone()}
+    return dict(found, channels=names, times=found["times"] if found["top"] in names else 0)
 
 
 class Buzz:
@@ -116,13 +125,17 @@ class View:
         weight = lambda words: sum(log(1 + (self.total or 1) / self.often.get(word, 1)) for word in words)
         return 2 * weight(one & other) / (weight(one) + weight(other)) >= SAME
 
-    def about(self, events, stories=()):
-        """Channels that wrote about any of these events or were joined with these stories by the editor."""
+    def about(self, events, stories=(), after=None):
+        """Channels that wrote about any of these events or were joined with these stories by the editor.
+
+        A continuation has its own noise: what was written before the previous card belongs to that card."""
         best, names = defaultdict(float), {}
         for post in self.posts:
+            if after and moment(post["at"]) <= moment(after):
+                continue
             if (post["assessment_id"] in stories or post["story"] in stories
                     or any(self.alike(post["event"], event) for event in events if event)):
                 names.setdefault(post["source"], post["channel"])
                 best[post["source"]] = max(best[post["source"]], post["times"])
         top = max(best, key=best.get, default=None)
-        return dict(channels=list(names.values()), times=round(best[top], 1) if top else 0, top=names.get(top))
+        return dict(channels=names, times=round(best[top], 1) if top else 0, top=top)

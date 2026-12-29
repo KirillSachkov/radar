@@ -39,6 +39,7 @@ ALIKE = 3                      # older marks most like each candidate, shown bes
 ATTEMPTS = 4
 GROUP = 2           # useless answers about a group before its candidates are weighed one by one
 STRIKES = 5         # failures on one news, each right after a useful answer about another, before it is given up
+MENTION = 3         # below this score a post is an advertisement or a joke, not a voice about the event
 SECOND = 4          # score of the first or the second reading that a loud story needs for another look
 OWN = 12            # latest posts and videos of the reader the editor sees
 CALLS = 8           # requests of the first reading in one pass while its answers are useless
@@ -400,7 +401,7 @@ class Desk:
                 for verdict in rows(answer, "items"):
                     number, value = verdict.get("n"), score(verdict.get("s"))
                     if type(number) is int and 0 < number <= len(asked) and value is not None:
-                        asked[number-1].update(score=value, reason=said(verdict.get("why"), 200), event=named(verdict.get("e")), **self.swayed(verdict))
+                        asked[number-1].update(score=value, reason=said(verdict.get("why"), 200), event=named(verdict.get("e")) if value >= MENTION else None, **self.swayed(verdict))
             if not any("score" in job for job in batch):
                 # One headline can spoil the answer about its whole batch, so the batch is halved.
                 self.garbled += 1
@@ -441,24 +442,32 @@ class Desk:
                     self.buzz.note(job, job["item"].get("number"))
 
     def listen(self, at):
-        """Channels write later than Radar reads. What stayed out and became loud is weighed once more."""
+        """Channels write later than Radar reads. What stayed out and became loud is weighed once more.
+
+        Every new post about it is one more record, so the event as a whole comes back only when its channels double."""
         if self.listened and moment(at) - self.listened < timedelta(minutes=1):
             return 0
         self.listened = moment(at)
-        waiting = [job for row in self.db.execute("""
+        judged = [job for row in self.db.execute("""
             SELECT snapshot FROM desk_events e JOIN assessments a USING(assessment_id)
-            WHERE e.project=? AND e.at>=? AND e.at<=? AND a.status='rejected' ORDER BY e.at""",
-            (self.project, utc((moment(at) - WINDOW).isoformat()), utc(at))) if not (job := json.loads(row[0])).get("raised")
-            and job["stage"] in ("triage", "choice") and (job["score"] or 0) >= SECOND]
+            WHERE e.project=? AND e.at>=? AND e.at<=? AND a.status IN ('rejected','pending') ORDER BY e.at""",
+            (self.project, utc((moment(at) - WINDOW).isoformat()), utc(at))) if (job := json.loads(row[0]))]
+        before = [(job["event"], job["raised"]) for job in judged if job.get("raised")]
+        waiting = [job for job in judged if job["status"] == "rejected" and job["stage"] in ("triage", "choice")
+                   and (job["score"] or 0) >= SECOND and not job.get("raised")]
         if not waiting:
             return 0
         view = self.buzz.look(at)
-        found = [job for job in waiting if loud(view.about([job["event"]]))]
+        found = []
+        for job in waiting:
+            voices = view.about([job["event"]])
+            if loud(voices) and not any(len(voices["channels"]) < 2 * count and view.alike(job["event"], event) for event, count in before):
+                found.append(dict(job, raised=len(voices["channels"])))
         came = [job["event"] for job in self.sent(at) if job.get("event")] if found else []
         found = [job for job in found if not any(view.alike(job["event"], event) for event in came)]
         with self.db:
             for job in found:
-                self._finish(job, status="pending", raised=True, lost=False)
+                self._finish(job, status="pending", lost=False)
         return len(found)
 
     def authored(self, at):
@@ -764,6 +773,11 @@ class Desk:
         self._finish(job, status="rejected", stage="repeat", merged_into=before, swayed=None,
                      reason=f'Уже приходило: «{old["card"]["title"]}»' if old else "Уже приходило")
 
+    def earlier(self, card):
+        """When the previous card of a continued story came."""
+        old = self.store.get(self.project, card["before"]) if card.get("before") else None
+        return old and old["at"]
+
     def _publish(self, slot, at, progress, story, jobs, on_saved):
         """One story and its message leave in one transaction. A second call finds nothing to do."""
         job, card = jobs[story["main"]], progress["cards"][story["main"]]
@@ -783,7 +797,8 @@ class Desk:
             change.update(summary=card["title"], urgent=story["urgent"], evidence=change["evidence"] + [
                 e for other in also for e in other["change"]["evidence"]])
             self.store.depend(job, [other["version_id"] for other in also])
-            voices = self.buzz.look(at).about([job.get("event")], {one["assessment_id"] for one in [job, *also]})
+            voices = self.buzz.look(at).about([job.get("event")], {one["assessment_id"] for one in [job, *also]},
+                                               self.earlier(card))
             if loud(voices):
                 card["buzz"] = voices
             self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at, score=story["score"],

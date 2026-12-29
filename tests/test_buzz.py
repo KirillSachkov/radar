@@ -50,13 +50,13 @@ class BuzzTests(test_pulse.PulseTests):
         for known in (False, True):
             with self.subTest(known=known):
                 self.setUp()
-                self.model.events = {"Atlas": dict(e="vendor-atlas-2-release", s=9 if known else 5), "Атлас": dict(e="vendor-atlas-2-release", s=2)}
+                self.model.events = {"Atlas": dict(e="vendor-atlas-2-release", s=9 if known else 5), "Атлас": dict(e="vendor-atlas-2-release", s=3), "Скидка": dict(e="vendor-atlas-2-release", s=2)}
                 self.feed("feed:site", at("12:00"), "Вышел Atlas 2")
                 self.tick(at("12:02"))
                 self.assertEqual(len(self.wire.cards()), int(known))
                 asked = self.model.stages().count("choice")
-                for minute, name in ((10, "a"), (20, "b"), (30, "c")):
-                    self.say(name, "Атлас обсуждают во всех чатах", at(f"12:{minute}"))
+                for minute, name in ((5, "ads"), (10, "a"), (20, "b"), (30, "c")):
+                    self.say(name, "Скидка на всё до завтра" if name == "ads" else "Атлас обсуждают во всех чатах", at(f"12:{minute}"))
                     self.tick(at(f"12:{minute+2}"))
                     self.tick(at(f"12:{minute+4}"))
                 self.assertEqual(len(self.wire.cards()), 1)
@@ -64,6 +64,40 @@ class BuzzTests(test_pulse.PulseTests):
                 if not known:
                     self.assertIn("(пишут каналы: 3", next(user for stage, _, user in self.model.prompts if stage == "choice"))
                     self.assertIn("Об этом пишут 3 канала", self.wire.cards()[0]["text"])
+
+    def test_a_loud_story_the_editor_refuses_is_not_paid_for_with_every_post(self):
+        self.model.events = {"Atlas": dict(e="vendor-atlas-2-release", s=5)}
+        self.model.story = dict(score=3)
+        for n, name in enumerate("abcdefgh"):
+            self.say(name, "Atlas со скидкой только сегодня", at(f"12:{n}0") if n < 6 else at(f"13:{n-6}0"))
+            for minute in (2, 4):
+                self.tick(at(f"12:{n}{minute}") if n < 6 else at(f"13:{n-6}{minute}"))
+        self.assertEqual(self.model.stages().count("choice"), 2)        # three channels, then six
+        self.assertEqual(self.wire.cards(), [])
+
+    def test_a_withdrawn_channel_is_not_named(self):
+        self.model.events, self.model.page = {"Atlas": dict(e="vendor-atlas-2-release")}, dict(stir="Разве это честно?")
+        self.feed("feed:site", at("12:00"), "Вышел Atlas 2")
+        self.tick(at("12:02"))
+        for name in "abcd":
+            self.say(name, "Atlas вышел у всех", at("12:10"))
+        self.tick(at("12:12"))
+        self.tick(at("12:14"))
+        self.assertIn("Разве это честно? Об этом пишут 4 канала: Канал a, Канал b, Канал c и ещё 1.", self.wire.calls[-1][1]["text"])
+        self.archive.revoke(PROJECT, "feed:b")
+        job, = self.desk.since(at("12:15"), status="selected")
+        self.assertIn("Об этом пишут 3 канала: Канал a, Канал c, Канал d.", self.bot.card(job))
+
+    def test_a_continuation_counts_only_what_came_after_the_previous_card(self):
+        self.model.events = {"Atlas": dict(e="vendor-atlas-2-release"), "Атлас": dict(e="vendor-atlas-2-release", s=3)}
+        for name in ("site", *"abc"):
+            self.feed("feed:site", at("12:00"), "Вышел Atlas 2") if name == "site" else self.say(name, "Атлас вышел у всех", at("12:10"))
+            self.tick(at("12:02") if name == "site" else at("12:12"))
+        self.model.story = dict(sent="p1", fresh="Atlas закрыли", score=9, title="Atlas закрыли")
+        self.feed("feed:site", at("13:00"), "Atlas закрывают для всех")
+        self.tick(at("13:02"))
+        self.assertIn("Продолжение", self.wire.cards()[-1]["text"])
+        self.assertNotIn("Почему шумят", self.wire.cards()[-1]["text"])
 
     def test_a_card_offers_a_post_or_a_video_only_when_there_is_an_occasion(self):
         for page, line in ((dict(angle={"for": "video", "text": "Собрать одно <приложение> в обеих"}), "<b>Для видео:</b> Собрать одно &lt;приложение&gt; в обеих"),
