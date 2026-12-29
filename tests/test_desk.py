@@ -27,6 +27,7 @@ class Model:
     """Scores by a word of the headline. The editor joins headlines about Atlas and knows an Atlas that was sent."""
     def __init__(self):
         self.prompts, self.fail, self.garbage, self.mark, self.routes = [], None, {}, {}, []
+        self.poison = {}                        # a word that makes every answer of a stage useless
         self.story, self.page = {}, {}          # what the editor adds to a story and the writer to a card
 
     def stages(self):
@@ -43,6 +44,9 @@ class Model:
                         usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
         if self.fail == stage:
             raise TimeoutError
+        if self.poison.get(stage, "–") in user.partition("\n\nУже приходило")[0]:
+            return dict(choices=[dict(message=dict(content="Не могу помочь"), finish_reason="stop")],
+                        usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
         lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
         if stage == "triage":
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
@@ -76,16 +80,19 @@ class Wire:
     def __call__(self, method, payload):
         self.calls.append((method, payload))
         if method == "sendMessage":
-            if self.lost != "never":
+            lost = self.lost.pop(0) if isinstance(self.lost, list) and self.lost else self.lost
+            if lost != "never":
                 self.chat[max(self.chat, default=0) + 1] = payload
-            if self.lost:
+            if lost:
                 raise OSError
             return dict(message_id=max(self.chat))
-        if method == "editMessageReplyMarkup" and self.chat:
+        if method == "editMessageReplyMarkup":
             if payload["message_id"] not in self.chat:
                 raise Rejected("Bad Request: message to edit not found")
             if self.chat[payload["message_id"]].get("reply_markup") == payload["reply_markup"]:
                 raise Rejected("Bad Request: message is not modified")
+            message = self.chat[payload["message_id"]] = dict(self.chat[payload["message_id"]], reply_markup=payload["reply_markup"])
+            return dict(message_id=payload["message_id"], text=article.unescape(re.sub(r"<[^>]+>", "", message["text"])))
         return True
 
     def sent(self):
@@ -325,6 +332,16 @@ class StreamTests(Stand):
         self.command("/resume", at("09:00"))
         self.tick(at("09:01"))
         self.assertIn("Atlas", self.wire.cards()[-1]["text"])
+        # A card already in the queue waits as well.
+        self.feed("feed:a", at("10:00"), "Beam для голоса")
+        self.now = at("10:02")
+        service.desk_step(self.desk, self.bot, at("10:02"))
+        self.command("/pause", at("10:02"))
+        self.bot.tick(at=at("10:03"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.command("/resume", at("11:00"))
+        self.tick(at("11:01"))
+        self.assertIn("Beam", self.wire.cards()[-1]["text"])
 
     def test_an_outage_of_telegram_delays_the_news_without_the_sound(self):
         self.model.story = dict(urgent=9)
@@ -352,6 +369,105 @@ class StreamTests(Stand):
                 self.assertEqual(sum("Atlas" in m["text"] for m in self.wire.chat.values()), copies)
                 self.assertEqual(self.bot.status(at=at("08:07"))["delivery"], {"sent": 1})
                 self.assertNotIn("Мимо", str(self.wire.chat[2 if lost == "never" else 3]["reply_markup"]))
+
+    def test_two_cards_without_an_answer_both_come_once(self):
+        for lost in (["answer", None], ["never", "answer"], ["answer", "never"], ["never", None], ["answer", "answer"]):
+            for menu in (False, True):
+                with self.subTest(lost=lost, menu=menu):
+                    self.setUp()
+                    if menu:                                    # a message the previous version did not write down
+                        self.wire.chat[1] = dict(text="Личная лента Radar", reply_markup={})
+                    self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+                    self.wire.lost = list(lost)
+                    for minute in range(2, 12):
+                        self.tick(at(f"08:{minute:02}"))
+                    self.assertEqual(sorted(re.findall("Atlas|Beam|Radar", " ".join(m["text"] for m in self.wire.chat.values()))),
+                                     ["Atlas", "Beam", *["Radar"] * menu])
+                    self.assertEqual(self.bot.status(at=at("08:12"))["delivery"], {"sent": 2})
+
+    def test_one_news_the_model_refuses_does_not_stop_the_others(self):
+        for stage in ("triage", "choice"):
+            with self.subTest(stage):
+                self.setUp()
+                self.model.poison = {stage: "Яд"}
+                self.feed("feed:a", at("08:00"), "Beam и Яд", "Вышел Atlas 2", "Рецепт пирога")
+                for minute in range(2, 12):
+                    self.tick(at(f"08:{minute:02}"))
+                self.assertIn("Atlas", self.wire.cards()[0]["text"])
+                self.feed("feed:b", at("09:00"), "Beam для голоса")
+                self.tick(at("09:01"))
+                self.assertEqual(len(self.wire.cards()), 2)
+                for step in range(120):
+                    self.tick(at(f"{10 + step // 10}:{step % 10 * 6:02}"))
+                self.assertEqual(len(self.wire.cards()), 2)
+                self.assertEqual(self.archive.db.execute("SELECT count(*) FROM assessments WHERE status='pending'").fetchone()[0], 0)
+                self.assertLess(self.model.stages().count(stage), 20)
+
+    def test_a_card_that_cannot_be_written_does_not_hold_the_other(self):
+        self.model.poison = {"card": "Atlas"}
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+        self.tick(at("08:02"))
+        card, = self.wire.cards()
+        self.assertIn("Beam", card["text"])
+
+    def test_cards_of_one_round_are_compared_too(self):
+        page = "https://orig.example/news"
+        self.feed("feed:a", at("08:00"), "Beam для голоса")
+        self.feed("feed:b", at("08:00"), "Beam по-английски")
+        for url in ("https://a.example/15", "https://b.example/17"):
+            self.pages[url] = dict(url=page, text="Одна и та же страница", links=[])
+        self.tick(at("08:02"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertIn("Уже приходило:\np1. ", self.model.prompts[-1][2])
+
+    def test_two_news_of_one_page_both_come(self):
+        self.feed("feed:a", at("08:00"), "Beam раз")
+        self.tick(at("08:02"))
+        self.feed("feed:a", at("09:00"), "Beam два")                # the same address, another entry of the same list
+        self.tick(at("09:02"))
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_a_paid_card_survives_a_restart_and_a_changed_page(self):
+        self.feed("feed:a", at("08:00"), "Beam для голоса", "Вышел Atlas 2")
+        original = self.desk.same
+        seen = []
+
+        def dies(url, job, past, moment):
+            if len(self.model.stages()) == 4 and not seen:
+                seen.append(url)
+                raise KeyboardInterrupt
+            return original(url, job, past, moment)
+
+        self.desk.same = dies
+        with self.assertRaises(KeyboardInterrupt):
+            self.tick(at("08:02"))
+        self.restart()
+        self.desk.read = lambda url: dict(url=url, text="Страница изменилась", links=[])
+        self.tick(at("08:04"))
+        self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_what_the_digests_sent_in_one_line_does_not_come_again(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        with self.archive.db:
+            self.archive.db.execute("UPDATE desk_slots SET at=? WHERE slot='stream'", (at("08:30"),))
+            self.archive.db.execute("""UPDATE assessments SET status='rejected',snapshot=json_set(snapshot,'$.status','rejected','$.stage','line')""")
+        self.restart()
+        self.feed("feed:b", at("09:00"), "Atlas 2 is out")
+        self.tick(at("09:02"))
+        self.assertEqual(len(self.wire.cards()), 1)
+
+    def test_ideas_left_in_the_queue_do_not_come(self):
+        self.command("/pause", at("07:00"))
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.command("/resume", at("08:01"))
+        self.now = at("08:02")
+        service.desk_step(self.desk, self.bot, at("08:02"))
+        with self.archive.db:
+            self.archive.db.execute("UPDATE assessments SET snapshot=json_set(snapshot,'$.profile','ideas')")
+        self.bot.tick(at=at("08:03"))
+        self.assertEqual(self.wire.cards(), [])
 
     def test_a_lost_or_useless_answer_is_asked_again(self):
         broken = ('{"title": "обры', '{"error":"try later"}')
@@ -441,7 +557,7 @@ class StreamTests(Stand):
         for numbers, expected in (([2], vendor), ([3], page), ([9], page), (["https://evil.example"], page), (None, page), ([3, 2], vendor),
                                   ([4], post), ([4, 2], post), ([2, 4], vendor), ([5], page), ([1, 4], page)):
             with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", links=numbers)):
-                card = self.desk.write(story, [job], {page: self.pages[page]}, [], at("09:01"), [])
+                card = self.desk.write(dict(story), [job], {page: self.pages[page]}, [], at("09:01"), [])
             self.assertEqual(card["url"], expected)
 
     def test_a_page_of_links_is_read_in_time(self):

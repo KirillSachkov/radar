@@ -26,7 +26,7 @@ STATES = {"failure": "не ответил", "blocked": "закрыл досту�
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
 LATE = 1800         # seconds after which an unsent urgent message is not urgent
-PROBES = 10         # numbers after the last known message where an unconfirmed card is looked for
+PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
 
 
 def rubles(amount):
@@ -56,58 +56,78 @@ class Reader(Bot):
     def hidden(self):
         return set()
 
+    def pause(self, paused):
+        super().pause(paused)
+        if not paused:
+            with self.db:
+                self.db.execute("UPDATE bot_delivery SET status='pending' WHERE project=? AND recipient=? AND status='paused'", self.scope)
+
     def tick(self, *, at):
-        # What an outage held back is no longer urgent. It comes without a sound.
         with self.db:
+            # What an outage held back is no longer urgent. It comes without a sound.
             self.db.execute("""UPDATE bot_delivery SET urgent=0 WHERE project=? AND recipient=? AND urgent
                                AND status='pending' AND queued<?""", (*self.scope, moment(at).timestamp() - LATE))
+            # Separate ideas came before the stream.
+            self.db.execute("""UPDATE bot_delivery SET status='expired' WHERE project=? AND recipient=? AND status='pending' AND id IN (
+                               SELECT delivery FROM bot_cards JOIN assessments USING(assessment_id)
+                               WHERE json_extract(snapshot,'$.profile')='ideas')""", self.scope)
         if self.authorized(*self.scope) and self.settle(at):
             super().tick(at=at)
 
     def settle(self, at):
         """Find out whether a card without an answer has reached the chat: neither lost nor sent twice.
 
-        Telegram numbers the messages of a chat in order. The buttons of the card are set again on the numbers
-        after the last known one: only the card itself accepts them, a number nobody has is refused."""
+        Nothing else leaves until that is known, or until the search has failed for a quarter of an hour."""
         now = moment(at).timestamp()
-        rows = self.db.execute("""
-            SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND attempted>? AND
-            (status='unknown' AND attempted<=? OR status='sending' AND attempted<=?) ORDER BY id""",
-            (*self.scope, now - 86400, now - 60, now - 120)).fetchall()
-        for row in rows:
-            taken = {n for n, in self.db.execute("""
-                SELECT message_id FROM bot_replies WHERE project=? AND recipient=?
-                UNION SELECT message_id FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0""", self.scope * 2)}
-            last, = self.db.execute("""
-                SELECT max(message_id) FROM (SELECT message_id FROM bot_replies WHERE project=? AND recipient=? AND at<=?
-                UNION SELECT message_id FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0 AND attempted<=?)""",
-                (*self.scope, row["attempted"], *self.scope, row["attempted"])).fetchone()
+        for row in self.db.execute("""
+                SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND attempted>? AND status IN ('unknown','sending')
+                ORDER BY id""", (*self.scope, now - 86400)).fetchall():
+            age = now - row["attempted"]
+            if age < (60 if row["status"] == "unknown" else 120):
+                return False
             cards = self._cards(row["id"])
-            if not last or not cards:
-                continue        # Nothing to compare with. The card stays in the settings as unconfirmed.
-            found = None
-            for number in range(last + 1, last + 1 + PROBES):
-                if number in taken:
-                    continue
-                try:
-                    self.transport("editMessageReplyMarkup", dict(chat_id=self.user_id, message_id=number, reply_markup=dict(
-                        inline_keyboard=self.keyboard(cards[0]["assessment_id"][:32], at))))
-                    found = number
-                except Later:
+            found = self.locate(row, cards[0], at) if cards else 0
+            if found is None:
+                if age < 900:
                     return False
-                except Rejected as answer:
-                    if "not modified" in str(answer):
-                        found = number
-                    elif "not found" not in str(answer) and "can't be edited" not in str(answer):
-                        return True         # An answer nobody expected proves nothing
-                except OSError:
-                    return False
-                if found:
-                    break
+                continue        # The card stays in the settings as unconfirmed
             with self.db:
                 self.db.execute("UPDATE bot_delivery SET status=?,message_id=? WHERE id=? AND status IN ('unknown','sending')",
-                                ("sent" if found else "pending", found, row["id"]))
+                                ("sent" if found else "pending", found or None, row["id"]))
         return True
+
+    def locate(self, row, job, at):
+        """The number of a card in the chat, 0 when it is not there, None when Telegram does not tell.
+
+        Telegram numbers the messages of a chat in order. The buttons of the card are set again on the numbers after
+        the last one known before it. Telegram returns the message it changed, and its text tells whose it is."""
+        known = """SELECT message_id,at FROM bot_replies WHERE project=? AND recipient=?
+                   UNION SELECT message_id,attempted FROM bot_delivery WHERE project=? AND recipient=? AND message_id>0"""
+        numbers = self.db.execute(known, self.scope * 2).fetchall()
+        taken = {n for n, _ in numbers}
+        number, missing = max((n for n, when in numbers if when <= row["attempted"]), default=0), 0
+        keys = dict(inline_keyboard=self.keyboard(job["assessment_id"][:32], at))
+        for number in range(number + 1, number + 200):
+            if missing == PROBES:
+                return 0
+            if number in taken:
+                continue
+            try:
+                answer = self.transport("editMessageReplyMarkup", dict(chat_id=self.user_id, message_id=number, reply_markup=keys))
+                if isinstance(answer, dict) and job["card"]["title"] in (answer.get("text") or ""):
+                    return number
+            except Later:
+                return None
+            except Rejected as refusal:
+                if "not modified" in str(refusal):
+                    return number
+                if "not found" in str(refusal):
+                    missing += 1
+                elif "can't be edited" not in str(refusal):
+                    return None         # An answer nobody expected proves nothing
+            except OSError:
+                return None
+        return None
 
     def note(self, response, at):
         """Remember the number of a reply, so that it is not taken for a lost card."""

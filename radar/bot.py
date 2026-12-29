@@ -244,7 +244,7 @@ def main():
     parser.add_argument("--user", type=int)
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--own-source")
-    parser.add_argument("--desk", action="store_true", help="Чат подборок, которые собирает radar.desk")
+    parser.add_argument("--desk", action="store_true", help="Чат живой ленты, которую собирает radar.desk")
     args = parser.parse_args()
     if args.demo:
         from .bot_demo import demonstrate

@@ -186,3 +186,9 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(len(self.archive.observations("news")), 2)
         self.assertLess(self.archive.db.execute("SELECT count(*) FROM collection_states").fetchone()[0], 8)
         self.assertEqual(queue.health("news")[0]["status"], "success")
+        for _ in range(3):
+            queue.step(lambda job: packet(job, compact=True, status="failure", items=[]))
+            self.now += 6000
+        rows = self.archive.db.execute("SELECT stamp,json_extract(state,'$.status') FROM collection_states ORDER BY stamp").fetchall()
+        began = next(stamp for stamp, status in reversed(rows[:-1]) if status == "failure")
+        self.assertEqual(queue.health("news", as_of=began + 60)[0]["status"], "failure")       # when it began is not forgotten

@@ -273,5 +273,6 @@ class Delivery:
                     self.db.execute("""
                         UPDATE bot_delivery SET status=?, message_id=? WHERE id=? AND status='sending'""",
                         (status, message_id, row["id"]))
-                if status == "pending":
+                # In the stream the next card would hide whether this one has arrived.
+                if status == "pending" or self.stream and status == "unknown":
                     return

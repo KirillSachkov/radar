@@ -114,7 +114,12 @@ class GlanceTests(unittest.TestCase):
             return answers.pop(0)
 
         glance, entry = day.Glance(clock=lambda: now[0]), ENTRIES[0]
-        read = lambda: day.read(entry, run="r", start="2026-12-28T12:00:00Z", end=AT, glance=glance)
+        begun = [0]
+
+        def read(saved=True):
+            begun[0] += saved           # the window moves on when the previous answer is in the archive
+            return day.read(entry, run="r", start=f"2026-12-28T12:00:{begun[0]:02}Z", end=AT, glance=glance)
+
         ok = (200, {"etag": '"v1"'}, FEED.encode())
         moved = (301, {"location": "https://www.feed.example.org/rss"}, b"")
         with patch("radar.source_transport.https", answer), patch(
@@ -131,6 +136,8 @@ class GlanceTests(unittest.TestCase):
             now[0] = 1801
             self.assertEqual((len(read()["items"]), parsed.call_count), (2, 3))     # and every half hour
             self.assertNotIn("if-none-match", asked[-1])
+            answers.insert(0, ok)
+            self.assertEqual((len(read(saved=False)["items"]), parsed.call_count), (2, 4))
             limited = read()
             self.assertEqual((limited["status"], limited["retry_after"]), ("blocked", "77"))
 

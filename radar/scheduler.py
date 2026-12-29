@@ -71,14 +71,16 @@ class Scheduler:
         row = self.db.execute("SELECT * FROM collection_jobs WHERE source=? AND mode=?",
                               (source, mode)).fetchone()
         if self.brief:
-            before = self.db.execute("""SELECT stamp,state FROM collection_states WHERE source=? AND mode=?
-                                        ORDER BY stamp DESC LIMIT 1""", (source, mode)).fetchone()
-            old = json.loads(before["state"]) if before else {}
-            quiet = {"success": "empty"}.get(row["status"], row["status"])
-            if before and quiet == {"success": "empty"}.get(old["status"], old["status"]) and all(
-                    old[key] == row[key] for key in ("limitation", "paused", "stopped", "interval")):
+            def kind(state):
+                return "empty" if state["status"] == "success" else state["status"], *(
+                    state[key] for key in ("limitation", "paused", "stopped", "interval"))
+
+            last = self.db.execute("""SELECT stamp,state FROM collection_states WHERE source=? AND mode=?
+                                      ORDER BY stamp DESC LIMIT 2""", (source, mode)).fetchall()
+            # The first row of a state tells when it began, the last one is the present.
+            if len(last) == 2 and all(kind(json.loads(old["state"])) == kind(row) for old in last):
                 self.db.execute("DELETE FROM collection_states WHERE source=? AND mode=? AND stamp=?",
-                                (source, mode, before["stamp"]))
+                                (source, mode, last[0]["stamp"]))
         self.db.execute("INSERT OR REPLACE INTO collection_states VALUES (?,?,?,?)",
                         (source, mode, int(self.clock()), json.dumps(dict(row))))
 

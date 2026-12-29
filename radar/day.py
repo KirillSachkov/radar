@@ -77,7 +77,8 @@ class Glance:
         name, config = entry["name"], horizon_config(entry)
         fields = dict(source="bot:" + name, run=run, start=start, end=end)
         last = self.seen.get(name)
-        if last and self.clock() - last["at"] >= self.FULL:
+        # The window moves on only when the last answer is in the archive.
+        if last and (self.clock() - last["at"] >= self.FULL or moment(start) <= moment(last["start"])):
             last = None
         url, opened = entry["url"], {}
         transport = Transport(config, None, fields["source"], start, None, "live")
@@ -107,7 +108,7 @@ class Glance:
         self.seen.pop(name, None)
         packet = collect(config=config, opened=opened, **fields)
         if packet.get("status", "success") in ("success", "empty"):
-            self.seen[name] = dict(at=self.clock(), body=body, etag=reply["headers"].get("etag"),
+            self.seen[name] = dict(at=self.clock(), start=start, body=body, etag=reply["headers"].get("etag"),
                                    modified=reply["headers"].get("last-modified"))
         return packet
 
