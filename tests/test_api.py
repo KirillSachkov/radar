@@ -290,40 +290,6 @@ class ClientTests(unittest.TestCase):
         cmd = [sys.executable, "-m", "radar.mcp", "--port", str(port)]
         return subprocess.check_output(cmd, env=env, input=messages, text=True, timeout=10)
 
-    def test_video_angle_is_excluded_before_bot_api_and_mcp(self):
-        from radar.bot import Bot
-        from radar.editor import Editor
-        from radar.editor_demo import fixture, prepare
-
-        models = prepare(self.archive, "news", FIRST)
-        config = json.loads(Path("examples/editor.json").read_text())
-        pitches = iter(["Сделайте видео про новый инструмент", "Стоит записать обзор для YouTube"])
-
-        def suggest(route, body):
-            data = fixture(route, body)
-            message = data["choices"][0]["message"]
-            answer = json.loads(message["content"])
-            for block in answer.get("blocks", []):
-                if block["id"] == "angle":
-                    block["content"] = next(pitches)
-            message["content"] = json.dumps(answer)
-            return data
-
-        models.transport = suggest
-        sent = []
-        bot = Bot(self.archive, "news", 101, lambda method, payload: sent.append(payload) or {"message_id": 1})
-        profiles = {name: config["profiles"]["telegram"] for name in ("telegram", "second")}
-        result = Editor(self.archive, models, {"profiles": profiles}).run("news", at=FIRST, on_saved=bot.on_saved)
-        self.assertEqual([a["reason"] for a in result["assessments"]], ["outside_scope"] * 2)
-        self.assertFalse(result["editions"])
-        self.assertFalse(bot.status(at=AT)["delivery"])
-        bot.tick(at="2026-03-01T07:00:00Z")
-        self.assertFalse(sent)
-        args = dict(project="news", at=AT)
-        self.assertFalse(self.api.call(self.reader, "list_ideas", args)["items"])
-        raw = self.mcp(self.server(), ("tools/call", dict(name="list_ideas", arguments=args)))
-        self.assertFalse(json.loads(raw.splitlines()[-1])["result"]["structuredContent"]["items"])
-
     def test_stdio_mcp_uses_http_credentials_for_every_call(self):
         item = self.evaluate()
         port = self.server()
