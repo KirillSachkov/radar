@@ -5,7 +5,7 @@ what the reader has received in a month, and sends a card written from the pages
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import timedelta
 from html import unescape
 import json
 from math import log
@@ -70,19 +70,18 @@ CHOICE = """Ты редактор личной ленты. Новости при
 CARD = """Ты пишешь одну карточку личной ленты. Читатель должен за несколько секунд понять, что произошло и чем это ему полезно.
 
 – title: событие целиком, по-русски, до 90 знаков, без кликбейта.
-– what: два-три коротких предложения, до 350 знаков. Кто, что сделал, самые важные числа, кому доступно. Не повторяй заголовок.
+– what: три-четыре коротких предложения, до 500 знаков. Кто, что сделал, самые важные числа, условия и ограничения, кому доступно. Читатель скопирует карточку, и по ней одной напишут пост. Мало фактов в материалах – пиши короче. Не повторяй заголовок.
 – why: одно предложение до 160 знаков: что с этим сделать или что это меняет для читателя. Для инструмента – какую задачу и кому решает. Конкретно, без «это важно» и «стоит следить».
 – try: только для инструмента: как проверить его за несколько минут – первый шаг и по чему понять, что подходит, до 200 знаков. Для новости – пустая строка.
 – links: до трёх номеров адресов, от лучшего. Сначала первоисточник именно этой новости: заявление, документация или справка компании, репозиторий, исследование, статья автора; затем пост компании в соцсети. Издание, которое пересказывает, – только если первоисточника среди адресов нет.
 
 – doubt: если главное утверждение держится только на пересказе, а в материалах нет ни заявления участника, ни документа, ни первоисточника, – что именно не подтверждено и кто это утверждает, одним предложением до 200 знаков. Канал или издание пишет «компания подтвердила», но самого заявления в материалах нет, – это тоже пересказ. Издание само говорило с участником, цитирует его заявление или само провело проверку, автор рассказывает о своём опыте или исследовании – null.
-– facts: до восьми фактов из материалов, по которым можно написать пост: числа, даты, имена, условия, цитаты, ограничения, возражения. Сначала те, которых нет в what. Каждый – одно предложение до 220 знаков, понятное отдельно от других, и номер адреса, где он написан. Меньше фактов в материалах – меньше строк.
 – event: дата самого события в виде 2026-12-31, если она ясна из материалов, иначе null. Для исследования, инструмента и опыта автора – дата публикации.
 – known: сверь материалы с «Уже приходило». Карточка о том же событии есть – её номер, например "p3", иначе null. Другой заголовок, реакция и подробности – то же событие. Похожая тема или та же компания – ещё не то же событие.
 – fresh: только вместе с known – что случилось после той карточки и чего в ней нет, одним предложением. Нового нет – null.
 
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Обращайся к читателю на «ты». Простой русский язык, тире «–», кавычки «ёлочки».
-Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера],"doubt":null,"facts":[{"n":номер адреса,"text":"факт"}]}""" + TASTE
+Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера],"doubt":null}""" + TASTE
 
 
 def whole(text):
@@ -582,21 +581,11 @@ class Desk:
             url = url.partition("?")[0]
         if not before and (same := self.same(url, members[0], past, at)):
             return dict(drop="repeat", before=past[same-1]["assessment_id"])
-        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300), ("doubt", 300))}
+        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 800), ("why", 300), ("try", 300), ("doubt", 300))}
         if not re.search(r"\w{5}", text["doubt"]):
             text["doubt"] = ""      # "null", "нет" and "–" are no doubt
-        read = links[:ours]
-        try:
-            event = date.fromisoformat(day[0]).isoformat() if day else None
-        except ValueError:      # a day no calendar has
-            event = None
-        facts = [dict(text=fact, url=read[row["n"]-1]) for row in rows(answer, "facts")[:8]
-                 if type(row.get("n")) is int and 0 < row["n"] <= len(read) and (fact := said(row.get("text"), 300))]
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
-                    # A draft of the version before levels was not asked for them.
-                    **({"doubt": text["doubt"]} if "doubt" in answer else {}), **({"facts": facts} if "facts" in answer else {}), event=event, sources=list(dict.fromkeys([url, *read])),
-                    # An aggregator's address is of no use once the article behind it is known.
-                    passed=[link for link, page in opened.items() if page["url"] != link and page["url"] in read],
+                    **({"doubt": text["doubt"]} if text["doubt"] else {}),
                     **({"before": before} if before else {}),
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))
 
