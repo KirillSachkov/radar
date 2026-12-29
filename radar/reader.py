@@ -127,6 +127,9 @@ class Reader(Bot):
             lines.append("<b>Похожее заходило</b>\n" + "\n".join(map(self.example, card["similar"])))
         lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
+        if card.get("more"):
+            lines.append("<b>Коротко, что ещё было</b>\n" + "\n".join(
+                f'– {anchor(line["url"], line["title"])}' for line in card["more"]))
         return "\n\n".join(lines)
 
     def example(self, post):
@@ -339,7 +342,7 @@ class Reader(Bot):
         elif job["status"] == "pending":
             lines.append(f'Ждёт следующей подборки, оценка {grade}. {escape(job["reason"])}')
         else:
-            stage = {"triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Не вошла в подборку",
+            stage = {"line": "Пришла одной строкой", "triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Не вошла в подборку",
                      "room": "Подошла по теме, но в подборках не хватило места"}.get(job["stage"], "Не вошла")
             lines.append(f'{stage}, оценка {grade}. {escape(job["reason"])}')
         if job.get("swayed"):

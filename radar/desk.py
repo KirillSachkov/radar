@@ -26,6 +26,7 @@ GRACE = timedelta(hours=3)     # a late digest is better than none, up to this d
 WAIT = timedelta(minutes=10)   # the longest a lone headline waits for company
 ATTEMPTS = 4
 ALARM = 9                      # score of the first reading that may not wait for a digest
+MORE = 5                       # events that get one line under the digest
 PRESSING = 8                   # score of an urgent story and of a new fact in a known one
 RECENT = timedelta(days=3)      # sent cards an editor sees with their text
 ALARM_AGE = timedelta(hours=8)
@@ -48,9 +49,10 @@ CHOICE = """Ты редактор личной ленты. Из записей �
 2. Выбери до {limit} историй, от самой важной. Меньше – лучше, чем слабые. Одна история на одно событие, не больше трёх историй об одной компании. Если среди записей есть достойный инструмент или приём, который можно попробовать, возьми хотя бы один.
 3. В «Уже приходило» – то, что читатель получил раньше. Запись о том же событии без важного нового факта в подборку не идёт: внеси её в repeats. Факт, который есть в тексте прежней карточки, не новый; новый пересказ, отклик и подробности – тоже. Если важный новый факт есть, возьми её, начни заголовок с этого факта и назови прежнюю карточку в sent; score тогда – важность одного только нового факта. Отметка «интересно» просит похожих тем, а не той же истории ещё раз. Пометка «та же ссылка, что p3» – признак повтора: сверь факты.
 4. Для каждой истории назови главную запись: первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
-5. Для сильных записей, которые не вошли, коротко объясни почему.
+5. more – до {more} следующих по силе событий, которым не хватило места: читатель получит их одной строкой. По одной записи на событие, не повторяй истории из stories, «Уже приходило» и слабое ради числа.
+6. Для остальных сильных записей коротко объясни, почему они не вошли.
 
-Ответ – JSON {{"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов","sent":"p3, если это продолжение, иначе null"}}],"repeats":[{{"n":номер,"sent":"номер из «Уже приходило», например p3"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
+Ответ – JSON {{"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов","sent":"p3, если это продолжение, иначе null"}}],"repeats":[{{"n":номер,"sent":"номер из «Уже приходило», например p3"}}],"more":[{{"n":номер,"title":"что произошло, по-русски, до 90 знаков"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
 
 CARD = """Ты пишешь одну карточку личной ленты. Читатель должен за несколько секунд понять, что произошло и чем это ему полезно.
 
@@ -368,7 +370,7 @@ class Desk:
     def choose(self, jobs, at, limit, calls):
         past = self.sent(at)
         prompt = "Записи за сутки:\n" + listed(jobs, past) + prior(past, at)
-        answer = self._ask(self.editor, "choice", edited, CHOICE.format(limit=limit), prompt, jobs, at, calls)
+        answer = self._ask(self.editor, "choice", edited, CHOICE.format(limit=limit, more=MORE), prompt, jobs, at, calls)
         if not answer:
             raise Paused("invalid")
         taken, stories, repeats = set(), [], {}
@@ -402,11 +404,15 @@ class Desk:
         for row in rows(answer, "repeats"):
             if (before := card(row.get("sent"))) and (key := pick(row.get("n"))):
                 repeats[key] = past[before-1]["assessment_id"]
+        more = {}
+        for row in rows(answer, "more"):
+            if len(more) < MORE and said(row.get("title"), 140) and (key := pick(row.get("n"))):
+                more[key] = said(row["title"], 140)
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200)
                 marked[key] = self.swayed(row)
-        return dict(stories=stories, repeats=repeats, left=left, marked=marked)
+        return dict(stories=stories, repeats=repeats, more=more, left=left, marked=marked)
 
     def members(self, story, jobs):
         """The main publication, then the fullest of the others, retellings of channels last."""
@@ -523,6 +529,13 @@ class Desk:
                 if key in jobs and reason:
                     self._finish(jobs[key], stage="choice", reason=reason,
                                  **{"swayed": None, **choice.get("marked", {}).get(key, {})})
+            more = [(jobs[key], title) for key, title in choice.get("more", {}).items() if key in jobs]
+            if selected and more:
+                # They travel with the last card, so they come once and only with a digest.
+                selected[-1]["card"]["more"] = [dict(title=title, url=job["source_url"]) for job, title in more]
+                self._finish(selected[-1])
+                for job, title in more:
+                    self._finish(job, status="rejected", stage="line", reason=f"Пришла одной строкой: «{title}»", swayed=None)
             if selected:
                 edition = dict(project=self.project, at=at, mode="live", revision=self.revision,
                                edition_id=digest([self.project, slot]), overview={}, markdown={},

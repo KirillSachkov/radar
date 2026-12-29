@@ -338,6 +338,20 @@ class DeskTests(Stand):
         self.tick(at("10:00", 30))
         self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
 
+    def test_strong_news_without_room_comes_as_lines_under_the_last_card_once(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса", "Beam <для> видео")
+        self.model.garbage["choice"] = json.dumps(dict(stories=[dict(main=1, also=[], kind="news", score=9, title="Вышел Atlas 2", why="")],
+                                                       more=[dict(n=2, title="Beam заговорил"), dict(n=3, title="Beam <снимает>"),
+                                                             dict(n=2, title="Ещё раз"), dict(n=1, title="Atlas"), dict(n=77, title="Нет такой"), dict(n=3)]))
+        self.tick(at("10:00"))
+        message, = self.wire.sent()
+        lines = message["text"].partition("Коротко, что ещё было</b>\n")[2].splitlines()
+        self.assertEqual([re.sub("<.*?>", "", line) for line in lines], ["– Beam заговорил", "– Beam &lt;снимает&gt;"])
+        self.assertIn("Пришла одной строкой: «Beam заговорил»", self.command("/archive голоса", at("10:05"))["text"])
+        self.model.garbage.clear()
+        self.tick(at("18:01"))
+        self.assertEqual(self.model.stages().count("choice"), 1)
+
     def test_settings_say_that_the_digest_waits_for_money(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
         self.tick(at("09:00"))
