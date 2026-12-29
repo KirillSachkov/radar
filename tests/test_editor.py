@@ -427,6 +427,26 @@ class EditorTest(unittest.TestCase):
             report = json.loads(subprocess.check_output(cmd[:-3] + ["--report"]))
             self.assertEqual(report["assessments"], result["assessments"])
 
+    def test_video_is_not_an_editorial_purpose(self):
+        with self.assertRaises(ValueError):
+            Editor(self.archive, self.models, {"profiles": {"tech-news": {"purpose": "video"}}})
+
+    def test_video_editor_feature_reaches_the_feed(self):
+        from pathlib import Path
+
+        fact = "Вышел Atlas 2.0 с кнопкой «Записать видео с экрана»"
+        self.ingest("Atlas 2.0", source="demo:video", text=fact, source_url="https://video.example.org/1",
+                    links=["https://example.org/atlas"])
+        self.api.analysis["summary"] = fact
+        profiles = json.loads(Path("examples/editor.json").read_text())["profiles"]
+        for rules in profiles.values():
+            rules["sources"] = ["demo:video"]
+        result = self.run_editor(profiles)
+        cards = [a for a in result["assessments"] if a["status"] == "selected"]
+        self.assertEqual([a["purpose"] for a in cards], ["news", "tools", "telegram"])
+        self.assertEqual(cards[1]["tool_url"], "https://example.org/atlas")
+        self.assertIn(fact, result["editions"][0]["markdown"]["ru"])
+
     def test_per_profile_budget_is_checked_before_model_call(self):
         result = self.run_editor({"tech-news": {"budget": 0}, "tech-blog": {"threshold": 10}})
         a, b = result["assessments"]

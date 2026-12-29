@@ -3,9 +3,7 @@ from collections import defaultdict
 from dataclasses import replace
 import json
 from pathlib import Path
-import re
 import socket
-import unicodedata
 from tempfile import TemporaryDirectory
 
 from pydantic import ValidationError
@@ -22,69 +20,6 @@ from src.processing.filtering import score_of
 from src.processing.profiles import LoadedProfile, ProfileDefinition, ProfileRegistry
 from src.processing.selection import DigestSelector
 from src.processing.tools import ToolRegistry, ToolResult
-
-
-# Match proposal language in individual generated fields. Source URLs, internal
-# names and adjacent JSON fields must never combine into a recommendation.
-_MEDIUM = (r"(?:видео(?:ролик|обзор|урок|разбор|клип|инструкци|гид|гайд|выпуск|блог)\w*|видео|"
-           r"ролик\w*|шортс\w*|рилс\w*|клип\w*|videos?|vlogs?|reels?|shorts|clips?)")
-_PLATFORM = r"(?:youtube|юту[бп]\w*|тикток\w*|tiktok|tik tok)"
-_DIRECT = (r"(?:сними(?:те)?|снимем|запиш(?:и(?:те)?|ем)|созда(?:й(?:те)?|дим)|"
-           r"(?:сдела|смонтиру|опублику)(?:й(?:те)?|ем)|"
-           r"(?:подготов|выпуст|запил|вылож|посвят)(?:и(?:те)?|им)|подготовьте|let s do)")
-_EN_VERB = r"(?:shoot|film|record|make|create|produce|publish|upload|put together)"
-_CREATE = (r"(?:снять|записать|сделать|создать|смонтировать|опубликовать|"
-           rf"(?:подготов|выпуст|запил|вылож|посвят)ить|{_EN_VERB}|"
-           r"(?:shoot|film|record|mak|creat|produc|publish|upload)ing)")
-_IDEA = r"(?:иде[яюи]|тем[ау]|сценарий|замысел|ideas?|pitch|script|concept|topic)"
-_GAP = r"(?: (?!пост[ауе]?\b|стать[юия]\b|post\b|article\b)\w+){0,6} "
-_TARGET = rf"{_GAP}(?:видео\w*|{_MEDIUM}|{_PLATFORM})\b"
-_INSTRUCTION = re.compile(
-    rf"\b(?:{_DIRECT}|как насчет|how about|what about){_TARGET}"
-    rf"|\b(?:покаж|расскаж)(?:и|ите|ем) (?:в|на){_TARGET}", re.IGNORECASE)
-# A bare English verb can start a command after a comma. Keep coordinated
-# verbs ("edit, record and upload") under the same capability.
-_CLAUSE = re.compile(
-    r"[:–—]|\s-\s|,(?=\s*(?:можно|давайте|предлагаю|мы|we|i|you|let|show|explain)\b)"
-    rf"|,(?=\s*{_EN_VERB}\b(?!\s*(?:,|and\b|or\b)))", re.IGNORECASE)
-_PITCH = re.compile(
-    rf"\b(?:{_CREATE}|{_IDEA}){_TARGET}"
-    rf"|\b(?:{_MEDIUM}|{_PLATFORM}) (?:{_IDEA}|стоит снять|стоит записать)\b"
-    rf"|\b(?:обзор|разбор|сюжет|выпуск|гайд|review|tutorial|walkthrough) (?:для|for) {_PLATFORM}\b"
-    rf"|\b(?:show|explain) (?:in|on){_TARGET}",
-    re.IGNORECASE)
-# "Можно" and "can now" alone can introduce a suggestion. Require a
-# named subject or tool noun, preserving case only for candidate names.
-_PRODUCT = r"(?:(?!(?:we|i|you|they|he|she)\b)(?-i:[A-ZА-ЯЁ])\w*|tool|app|приложении|редакторе|сервисе)"
-_CAPABILITY = re.compile(
-    r"\b(?:позволяет|умеет|научил\w*|функция|возможность|lets|allows?|enables?|users can|ability|"
-    rf"в {_PRODUCT} (?:теперь )?можно|{_PRODUCT} can now)(?: \w+){{0,3}} $", re.IGNORECASE)
-
-
-def video_pitch(value):
-    if isinstance(value, dict):
-        return any(video_pitch(v) for v in value.values())
-    if isinstance(value, list):
-        return any(video_pitch(v) for v in value)
-    if not isinstance(value, str):
-        return False
-    text = unicodedata.normalize("NFKC", value).replace("ё", "е").replace("Ё", "Е")
-    text = re.sub(r"[\u200b-\u200f\ufeff*_]", "", text)
-    for sentence in re.split(r"[.!?;]", text):
-        # Check commands independently even if an earlier verb takes the
-        # same video as its object. A suggestion can also span punctuation.
-        words = " ".join(re.findall(r"\w+", sentence))
-        if _INSTRUCTION.search(words):
-            return True
-        parts = _CLAUSE.split(sentence)
-        candidates = [words]
-        if len(parts) > 1:
-            candidates.extend(" ".join(re.findall(r"\w+", part)) for part in parts)
-        for words in candidates:
-            for match in _PITCH.finditer(words):
-                if not _CAPABILITY.search(words[:match.start()]):
-                    return True
-    return False
 
 
 class Client:
@@ -211,9 +146,6 @@ async def process(request, client):
         classification = item.processing.classification
         result = dict(item.processing.analysis.model_dump(), profile=classification.profile,
                       classification=classification.model_dump())
-        if video_pitch(result):
-            decisions[key] = dict(status="rejected", stage="analysis", reason="outside_scope")
-            continue
         if result["score"] is None:
             result.update(status="pending", stage="analysis", reason="invalid_analysis")
             decisions[key] = result
@@ -237,11 +169,6 @@ async def process(request, client):
             continue
         if batch.failed_count:
             decision.update(status="pending", stage=client.stage, reason="invalid_artifact")
-            continue
-        if any(video_pitch(artifact.title) or any(
-                video_pitch(block.title) or video_pitch(block.content) for block in artifact.blocks)
-                for artifact in item.processing.artifacts.values()):
-            decision.update(status="rejected", stage="enrichment", reason="outside_scope", summary="", tags=[])
             continue
         if not request["jobs"][item.id]["row"]["published_at"]:
             # Horizon requires a date during analysis, but the renderer accepts a missing one.
@@ -337,12 +264,7 @@ async def balance(selected, decisions, client, analyzer, selector):
             except AIProviderUnavailableError as exc:
                 decision.update(status="pending", score=None, reason=str(exc))
                 continue
-            analysis = primary.processing.analysis.model_dump()
-            if video_pitch(analysis):
-                decisions[primary.id] = dict(status="rejected", profile=profile, stage="reanalysis",
-                                             reason="outside_scope")
-                continue
-            decision.update(analysis)
+            decision.update(primary.processing.analysis.model_dump())
             if decision["score"] is None:
                 decision.update(status="pending", reason="invalid_analysis")
             elif not selector.passes_profile_filter(primary):

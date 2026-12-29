@@ -304,10 +304,15 @@ class ClientTests(unittest.TestCase):
                        ("tools/call", dict(name="research", arguments=dict(project="news"))))
         init, catalog, ideas, repeat, undo, denied, unknown = map(json.loads, raw.splitlines())
         self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual({tool["name"] for tool in catalog["result"]["tools"]}, {
+        tools = {tool["name"]: tool["inputSchema"] for tool in catalog["result"]["tools"]}
+        self.assertEqual(set(tools), {
             "search_events", "explain_event", "list_editions", "list_ideas", "compare_sources",
             "source_health", "list_feedback", "feedback", "set_learning"})
+        self.assertEqual(set(tools["feedback"]["properties"]["action"]["enum"]), {
+            "save", "write", "miss", "late", "known", "repeat", "error", "published", "like"})
         self.assertEqual(ideas["result"]["structuredContent"], self.request(port, self.writer, "list_ideas", args)[1])
+        idea, = ideas["result"]["structuredContent"]["items"]
+        self.assertEqual(idea["purpose"], "telegram")
         self.assertFalse(repeat["result"]["structuredContent"]["applied"])
         self.assertTrue(undo["result"]["structuredContent"]["applied"])
         self.assertTrue(denied["result"]["isError"])

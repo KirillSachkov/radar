@@ -254,15 +254,13 @@ class BotTests(unittest.TestCase):
         self.restart(authorized=lambda project, user: project == PROJECT and user in allowed)
         self.queue(at("09:00"), "Вышел Atlas")
         menu = self.buttons(self.command("/start"))
-        for label in ("Подборка", "Срочное", "Инструменты", "Инфоповоды", "Архив", "Избранное",
-                      "Источники", "Настройки"):
-            self.assertIn(label, menu)
+        self.assertEqual(set(menu), {"Подборка", "Срочное", "Инструменты", "Инфоповоды", "Архив",
+                                     "Избранное", "Источники", "Настройки"})
         self.bot.tick(at=at("10:00"))
         card = self.buttons(self.wire.sent[-1])
-        for action in ("Открыть источник", "Почему здесь", "Похожие", "Сохранить", "Напишу пост",
-                       "Мимо", "Повтор", "Уже знал", "Старое", "Ошибка"):
-            self.assertIn(action, card)
-        self.assertNotIn("видео", str(card).lower())
+        self.assertEqual(set(card), {"Открыть источник", "Почему здесь", "Похожие", "Сохранить",
+                                     "Напишу пост", "Мимо", "Повтор", "Уже знал", "Старое", "Ошибка",
+                                     "Интересно", "Меню"})
         count = len(self.wire.sent)
         for data in [*menu.values(), *card.values()]:
             self.command(data, USER+1, callback="forbidden")
