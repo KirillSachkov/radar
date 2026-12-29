@@ -60,10 +60,10 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 – what: два-три коротких предложения, до 350 знаков. Кто, что сделал, самые важные числа, кому доступно. Не повторяй заголовок.
 – why: одно предложение до 160 знаков: что с этим сделать или что это меняет для читателя. Для инструмента – какую задачу и кому решает. Конкретно, без «это важно» и «стоит следить».
 – try: только для инструмента: как проверить его за несколько минут – первый шаг и по чему понять, что подходит, до 200 знаков. Для новости – пустая строка.
-– link: номер адреса, который ведёт ближе всего к первоисточнику: заявление или документация компании, репозиторий, исследование, статья автора. Нет такого – страница с самыми полными фактами.
+– links: до трёх номеров адресов, от лучшего. Сначала первоисточник именно этой новости: заявление, документация или справка компании, репозиторий, исследование, статья автора; затем пост компании в соцсети. Издание, которое пересказывает, – только если первоисточника среди адресов нет.
 
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Простой русский язык, тире «–», кавычки «ёлочки».
-Ответ – JSON {"title":"","what":"","why":"","try":"","link":номер}""" + TASTE
+Ответ – JSON {"title":"","what":"","why":"","try":"","links":[номера]}""" + TASTE
 
 
 URGENT = """Ты редактор личной ленты. Следующая подборка будет позже. Реши, есть ли среди записей событие, о котором читателю нужно узнать прямо сейчас.
@@ -150,6 +150,11 @@ def received(past):
     """The addresses of every sent card, each with the number of the card in the list a model sees."""
     return {url: n for n, job in enumerate(past, 1) if not job["item"].get("prices")
             for url in [job["card"]["url"], *(e["source_url"] for e in job["change"]["evidence"])]}
+
+
+def posted(link):
+    parts = urlsplit(link)
+    return parts.hostname in ("x.com", "twitter.com") and "/status/" in parts.path
 
 
 def prior(past, at):
@@ -456,12 +461,14 @@ class Desk:
                            story["main"][:16])
         if not answer:
             raise Paused("invalid")
-        number, url = answer.get("link"), spare
-        if type(number) is int and 0 < number <= len(links):
-            choice = links[number-1]
-            # A link of the page is a promise. Take it only when it opens.
-            if choice in links[:len({p["url"] for _, p in pages})] or self.read(choice)["text"]:
-                url = choice
+        chosen = [links[n-1] for n in (answer["links"] if isinstance(answer.get("links"), list) else [])[:3]
+                  if type(n) is int and 0 < n <= len(links)]
+        # A link of the page is a promise. Take the first one that opens. A post in X never opens without a browser.
+        ours = links[:len({page["url"] for _, page in pages})]
+        opened = [link for link in chosen if link in ours or posted(link) or self.read(link)["text"]]
+        url = opened[0] if opened else spare
+        if posted(url):
+            url = next((link for link in opened if link not in ours and not posted(link)), url.partition("?")[0])
         text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300))}
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))

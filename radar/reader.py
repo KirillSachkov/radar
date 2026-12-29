@@ -118,7 +118,10 @@ class Reader(Bot):
         others = len({e["source_url"] for e in evidence}) - 1
         idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
         lines = [("Срочно\n" if urgent else "Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
-        if card["what"]:
+        if card.get("told"):
+            # The reader has the facts already, the idea adds only its angle.
+            lines.append(f'К новости, которая уже приходила: «{escape(card["told"])}»')
+        elif card["what"]:
             lines.append(escape(card["what"]))
         lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
         if card.get("try"):

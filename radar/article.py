@@ -5,7 +5,7 @@ from http.client import HTTPException
 import json
 import re
 import time
-from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 
 from .source_transport import Restricted, destination, https
 
@@ -17,6 +17,14 @@ LIMIT = 3 * 1024 * 1024
 LINKS, ADDRESS = 60, 300      # links kept from a page and the longest of them
 SKIP = {"script", "style", "noscript", "nav", "footer", "header", "aside", "form", "svg", "template", "button"}
 BLOCKS = {"p", "li", "h1", "h2", "h3", "blockquote", "pre", "td"}
+
+
+def outward(link):
+    """The target of a "leaving the site" address like /go/?url=https://…"""
+    for name, value in parse_qsl(urlsplit(link).query):
+        if name in ("url", "u", "to", "target") and value.startswith("https://") and urlsplit(value).hostname:
+            return value
+    return link
 
 
 class Page(HTMLParser):
@@ -37,7 +45,7 @@ class Page(HTMLParser):
             self.block = []
         elif not self.hidden and tag == "a" and len(self.links) < LINKS:
             try:
-                link = urljoin(self.url, attrs.get("href") or "")
+                link = outward(urljoin(self.url, attrs.get("href") or ""))
                 if urlsplit(link).scheme == "https" and len(link) <= ADDRESS and link not in self.links:
                     self.links.append(link)
             except ValueError:

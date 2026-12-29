@@ -36,7 +36,7 @@ IDEAS = """Ты помогаешь автору Telegram-канала выбра
 Хороший инфоповод: событие последних суток, у автора есть что добавить от себя, читателям канала понятна польза или интрига. Опирайся на то, какие темы и посты заходят лучше обычного в похожих каналах.
 Не предлагай то, о чём автор уже написал, и то, что уже предлагалось.
 
-– n: номер записи с событием.
+– n: номер записи с событием. Если об этом событии есть запись с пометкой «уже пришла карточкой», назови её номер. При равной силе бери событие, о котором читатель ещё не знает.
 – title: заголовок будущего поста, до 90 знаков, без кликбейта.
 – fact: сам факт с самыми важными числами, одно-два предложения, до 250 знаков. Только из записей.
 – angle: ракурс именно для этого канала: какую мысль, личный опыт или проверку добавить, чтобы пост не стал пересказом, до 250 знаков.
@@ -183,7 +183,7 @@ class Pulse:
         for n, job in enumerate(events, 1):
             card = job.get("card") if job["status"] == "selected" else None
             links = "" if card else "".join(f" [адрес {i}: {url}]" for i, url in enumerate(job["item"].get("links") or [], 1))
-            parts.append(f'{n}. {card["title"]} — {card["what"]}' if card else line(n, job) + links)
+            parts.append(f'{n}. {card["title"]} — {card["what"]} (уже пришла карточкой)' if card else line(n, job) + links)
         parts.append("\nТемы в похожих каналах, отклик к обычному для своего канала:")
         parts += [f'{t["topic"]}: {times(t["times"])}, постов {t["posts"]}' + ("" if solid(t) else ", мало данных")
                   for t in self.topics(best)]
@@ -259,7 +259,8 @@ class Pulse:
                 version_id=event["version_id"], mode="live", urgent=False, tags=[], calls=[], change=change, cost=cost,
                 item=event["item"], noticed_at=event["change"]["first_seen_at"], status="selected", at=at, cutoff=at, reason=idea["angle"],
                 score=event["score"] if idea["score"] is None else idea["score"],
-                card=dict(title=idea["title"], what=idea["fact"], why=idea["angle"], url=url, similar=idea["similar"])))
+                card=dict(title=idea["title"], what=idea["fact"], why=idea["angle"], url=url, similar=idea["similar"],
+                          **({"told": card["title"]} if card else {}))))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             for job in jobs:

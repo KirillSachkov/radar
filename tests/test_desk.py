@@ -64,7 +64,7 @@ class Model:
             answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known else [], left=[])
         else:
             title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
-            answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", link=1, **{"try": "Запусти пример."})
+            answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", links=[1], **{"try": "Запусти пример."})
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
 
@@ -312,14 +312,17 @@ class DeskTests(Stand):
 
     def test_link_comes_only_from_the_pages(self):
         page = "https://a.example/13"
-        self.pages[page] = dict(url=page, text="Подробности", links=["https://vendor.example/atlas", "https://dead.example/x"])
+        self.pages[page] = dict(url=page, text="Подробности", links=["https://vendor.example/atlas", "https://dead.example/x",
+                                                                       "https://x.com/atlas/status/5?ref_src=tw"])
         self.pages["https://dead.example/x"] = dict(url="https://dead.example/x", text="", links=[])
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
         self.tick(at("09:00"))
         job, = self.desk.since(at("09:01"), status="pending")
         story = dict(main=job["assessment_id"], also=[], title="Atlas", why="")
-        for number, expected in ((2, "https://vendor.example/atlas"), (3, page), (9, page), ("https://evil.example", page)):
-            with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", link=number)):
+        vendor, post = "https://vendor.example/atlas", "https://x.com/atlas/status/5"
+        for numbers, expected in (([2], vendor), ([3], page), ([9], page), (["https://evil.example"], page), (None, page), ([3, 2], vendor),
+                                  ([4], post), ([4, 1], post), ([4, 2], vendor), ([1, 4], page)):
+            with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", links=numbers)):
                 card = self.desk.write(story, [job], {page: self.pages[page]}, at("09:01"), [])
             self.assertEqual(card["url"], expected)
 
@@ -402,13 +405,13 @@ class ArticleTests(unittest.TestCase):
     def test_text_without_menus_and_outgoing_links(self):
         body = """<meta property="og:description" content="Кратко"><nav><p>Меню сайта, которое не нужно в карточке</p></nav>
         <p>Компания открыла доступ к новой модели для всех.</p><script>bad()</script>
-        <div><a href="https://vendor.example/post">Источник</a></div>""".encode()
+        <div><a href="https://vendor.example/post">Источник</a>
+        <a href="/go/?url=https%3A%2F%2Fdocs.example%2Fflash&sig=1">Документация</a></div>""".encode()
         with patch.object(article, "https", lambda *a: (200, {"content-type": "text/html; charset=utf-8"}, body)), patch(
                 "radar.source_transport.addresses_for", lambda host, deadline: ["93.184.216.34"]):
             page = article.read("https://news.example/a")
         self.assertEqual(page["text"], "Кратко\nКомпания открыла доступ к новой модели для всех.")
-        self.assertEqual(page["links"], ["https://vendor.example/post"])
-
+        self.assertEqual(page["links"], ["https://vendor.example/post", "https://docs.example/flash"])
 
 
 class InstallationTests(unittest.TestCase):
