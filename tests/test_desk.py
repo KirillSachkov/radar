@@ -26,7 +26,7 @@ def at(clock, day=29):
 class Model:
     """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
     def __init__(self):
-        self.prompts, self.fail, self.garbage, self.ideas, self.urgent, self.mark = [], None, {}, [], None, {}
+        self.prompts, self.fail, self.garbage, self.ideas, self.urgent, self.mark, self.known = [], None, {}, [], None, {}, []
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
@@ -46,7 +46,7 @@ class Model:
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
                                       why="не его тема" if "Рецепт" in t else "по теме", **self.mark) for n, t in lines])
         elif stage == "urgent":
-            answer = dict(story=self.urgent)
+            answer = dict(story=self.urgent, known=self.known)
         elif stage == "topics":
             answer = dict(items=[dict(n=int(n), topic="инструменты и сервисы" if "инструмент" in t else "происшествия и безопасность",
                                       form="новость") for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M)])
@@ -346,6 +346,21 @@ class ArticleTests(unittest.TestCase):
             page = article.read("https://news.example/a")
         self.assertEqual(page["text"], "Кратко\nКомпания открыла доступ к новой модели для всех.")
         self.assertEqual(page["links"], ["https://vendor.example/post"])
+
+    def test_a_detail_of_a_known_story_waits_and_a_strong_fact_does_not(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        def answer(number, score):
+            return json.dumps(dict(stories=[dict(main=number, also=[], kind="news", score=score, title="Atlas: новое", why="", sent="p1")]))
+        self.feed("feed:b", at("11:00"), "Atlas в подробностях")
+        self.model.garbage["choice"] = answer(1, 7)
+        self.tick(at("18:01"))
+        self.assertEqual(len(self.wire.sent()), 1)
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive подробностях", at("18:02"))["text"])
+        self.feed("feed:b", at("19:00"), "Atlas стал платным")
+        self.model.garbage["choice"] = answer(1, 9)
+        self.tick(at("10:00", 30))
+        self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
 
 
 class InstallationTests(unittest.TestCase):

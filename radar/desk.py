@@ -26,7 +26,8 @@ GRACE = timedelta(hours=3)     # a late digest is better than none, up to this d
 WAIT = timedelta(minutes=10)   # the longest a lone headline waits for company
 ATTEMPTS = 4
 ALARM = 9                      # score of the first reading that may not wait for a digest
-PRESSING = 8                   # how urgent the editor must call it itself
+PRESSING = 8                   # score of an urgent story and of a new fact in a known one
+RECENT = timedelta(days=3)      # sent cards an editor sees with their text
 ALARM_AGE = timedelta(hours=8)
 ALARM_PAUSE = timedelta(minutes=10)    # publications about one event gather meanwhile
 ALARM_CHECKS = 8               # questions to the strong model a day
@@ -45,11 +46,11 @@ CHOICE = """Ты редактор личной ленты. Из записей �
 
 1. Собери записи об одном и том же событии в одну историю, на каком бы языке они ни были. Развитие события в те же сутки – та же история.
 2. Выбери до {limit} историй, от самой важной. Меньше – лучше, чем слабые. Одна история на одно событие, не больше трёх историй об одной компании. Если среди записей есть достойный инструмент или приём, который можно попробовать, возьми хотя бы один.
-3. В «Уже приходило» – то, что читатель получил раньше. Запись о том же событии без важного нового факта в подборку не идёт: внеси её в repeats. Если важный новый факт есть, возьми её и начни заголовок с этого факта. Пометка «та же ссылка, что p3» – сильный признак повтора.
+3. В «Уже приходило» – то, что читатель получил раньше. Запись о том же событии без важного нового факта в подборку не идёт: внеси её в repeats. Факт, который есть в тексте прежней карточки, не новый; новый пересказ, отклик и подробности – тоже. Если важный новый факт есть, возьми её, начни заголовок с этого факта и назови прежнюю карточку в sent; score тогда – важность одного только нового факта. Отметка «интересно» просит похожих тем, а не той же истории ещё раз. Пометка «та же ссылка, что p3» – признак повтора: сверь факты.
 4. Для каждой истории назови главную запись: первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
 5. Для сильных записей, которые не вошли, коротко объясни почему.
 
-Ответ – JSON {{"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"repeats":[{{"n":номер,"sent":"номер из «Уже приходило», например p3"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
+Ответ – JSON {{"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов","sent":"p3, если это продолжение, иначе null"}}],"repeats":[{{"n":номер,"sent":"номер из «Уже приходило», например p3"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
 
 CARD = """Ты пишешь одну карточку личной ленты. Читатель должен за несколько секунд понять, что произошло и чем это ему полезно.
 
@@ -66,12 +67,12 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 URGENT = """Ты редактор личной ленты. Следующая подборка будет позже. Реши, есть ли среди записей событие, о котором читателю нужно узнать прямо сейчас.
 
 Срочно – только если за несколько часов ожидания читатель потеряет: сбой, блокировка, новые лимиты или цены инструментов, которыми он работает каждый день; утечка или уязвимость, из-за которой пора менять ключи или обновляться; выход новой заметной модели или большой возможности, доступной уже сегодня.
-Споры, мнения, судебные истории, исследования и громкие заголовки без действия подождут. Сверь событие с «Уже приходило»: другой заголовок о той же истории – та же история. Тогда назови её номер в sent, и она подождёт подборки.
+Споры, мнения, судебные истории, исследования и громкие заголовки без действия подождут. Сверь записи с «Уже приходило»: другой заголовок о той же истории – та же история. Номера таких записей внеси в known, в story их не бери: они подождут подборки.
 score – насколько это нельзя отложить: 10 – действовать сейчас, 8 – сегодня пропадёт выгода или работа встанет, 5 – спокойно подождёт подборки. Ниже 8 не присылается.
-Обычно срочного нет: тогда верни {"story":null}.
+Обычно срочного нет: тогда "story":null.
 
 Если есть, выбери одно событие. main – первоисточник или издание с самыми полными фактами, also – номера остальных записей о том же событии.
-Ответ – JSON {"story":{"main":номер,"also":[],"score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"что он потеряет, если узнает позже, до 20 слов","sent":"номер из «Уже приходило», например p3, или null"}}""" + TASTE
+Ответ – JSON {"story":{"main":номер,"also":[],"score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"что он потеряет, если узнает позже, до 20 слов"},"known":[номера записей об известном]}""" + TASTE
 
 
 def whole(text):
@@ -139,8 +140,8 @@ def line(number, job):
 
 
 def addresses(job):
-    """Where a publication leads: itself and, for a post, the pages it names."""
-    return {job["source_url"], *(job["item"]["links"] if job["item"].get("post") else [])}
+    """Where a publication leads: itself and, for a post, the pages it names. A price page has one address for all its news."""
+    return set() if job["item"].get("prices") else {job["source_url"], *(job["item"]["links"] if job["item"].get("post") else [])}
 
 
 def received(past):
@@ -149,9 +150,12 @@ def received(past):
             for url in [job["card"]["url"], *(e["source_url"] for e in job["change"]["evidence"])]}
 
 
-def prior(past):
+def prior(past, at):
+    """Sent cards. The latest go with their text: a headline alone makes a known fact look new."""
     return "\n\nУже приходило:\n" + "\n".join(
-        f'p{n}. {job["at"][:10]} {job["card"]["title"]}' for n, job in enumerate(past, 1)) if past else ""
+        f'p{n}. {job["at"][:10]} {job["card"]["title"]}'
+        + (f' — {job["card"]["what"]}' if job["card"].get("what") and moment(at) - moment(job["at"]) <= RECENT else "")
+        for n, job in enumerate(past, 1)) if past else ""
 
 
 def listed(jobs, past):
@@ -283,7 +287,8 @@ class Desk:
                 change_id=key, event_id=key, source=row["source"], source_url=content["source_url"],
                 version_id=row["version"], mode="live", urgent=False, tags=[], calls=[], change=change,
                 item=dict(title=title or text[:150], text=text, **(
-                    dict(post=True, links=[u for u in content.get("links") or [] if address(u)][:5]) if about.get("post") else {}))))
+                    dict(post=True, links=[u for u in content.get("links") or [] if address(u)][:5]) if about.get("post") else
+                    dict(prices=True) if "prices" in about else {}))))
         return found
 
     def repriced(self, row, content, about):
@@ -362,11 +367,16 @@ class Desk:
 
     def choose(self, jobs, at, limit, calls):
         past = self.sent(at)
-        prompt = "Записи за сутки:\n" + listed(jobs, past) + prior(past)
+        prompt = "Записи за сутки:\n" + listed(jobs, past) + prior(past, at)
         answer = self._ask(self.editor, "choice", edited, CHOICE.format(limit=limit), prompt, jobs, at, calls)
         if not answer:
             raise Paused("invalid")
-        taken, stories = set(), []
+        taken, stories, repeats = set(), [], {}
+        known = received(past)
+
+        def card(value):
+            found = re.fullmatch(r"p(\d+)", str(value))
+            return int(found[1]) if found and 0 < int(found[1]) <= len(past) else None
 
         def pick(number):
             if type(number) is int and 0 < number <= len(jobs) and number not in taken:
@@ -378,14 +388,19 @@ class Desk:
             if not main or not said(story.get("title"), 200):
                 continue
             also = [key for n in (story.get("also") if isinstance(story.get("also"), list) else []) if (key := pick(n))]
+            main_job = jobs[story["main"]-1]
+            before = card(story.get("sent")) or not main_job["item"].get("prices") and known.get(main_job["source_url"])
+            if before and (score(story.get("score")) or 0) < PRESSING:
+                # A detail of a known story. Only a strong new fact brings it back.
+                repeats.update(dict.fromkeys([main, *also], past[before-1]["assessment_id"]))
+                continue
             stories.append(dict(main=main, also=also, kind="tools" if story.get("kind") == "tool" else "news",
                                 score=score(story.get("score")), title=said(story["title"], 200),
                                 why=said(story.get("why"), 300), **self.swayed(story)))
-        repeats, left, marked = {}, {}, {}
+        left, marked = {}, {}
         for row in rows(answer, "repeats"):
-            before = re.fullmatch(r"p(\d+)", str(row.get("sent")))
-            if before and 0 < int(before[1]) <= len(past) and (key := pick(row.get("n"))):
-                repeats[key] = past[int(before[1])-1]["assessment_id"]
+            if (before := card(row.get("sent"))) and (key := pick(row.get("n"))):
+                repeats[key] = past[before-1]["assessment_id"]
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200)
@@ -525,11 +540,17 @@ class Desk:
                 self.db.execute("UPDATE desk_slots SET attempts=attempts+? WHERE project=? AND slot=?",
                                 (ALARM_CHECKS // 2, self.project, slot))
 
+    def _known(self, jobs):
+        """These wait for the digest and do not hide other news in the next question."""
+        with self.db:
+            for job in jobs:
+                self._finish(job, known=True)
+
     def alarm(self, at, on_saved=None):
         """Ask about news that cannot wait. One question for each candidate, so a break costs the urgency, not the news."""
         day = moment(at).astimezone(ZONE).date().isoformat()
         slot, at = f"urgent:{day}", utc(at)
-        pending = [job for job in self.since(at, status="pending") if (job["score"] or 0) >= ALARM
+        pending = [job for job in self.since(at, status="pending") if (job["score"] or 0) >= ALARM and not job.get("known")
                    and moment(at) - moment(job["change"]["event_at"]) <= ALARM_AGE]
         new = [job for job in pending if not job.get("weighed")]
         if not any(moment(at) - moment(job["at"]) >= ALARM_PAUSE for job in new):
@@ -544,14 +565,18 @@ class Desk:
             for job in new:
                 self._finish(job, weighed=True)
         past, calls = self.sent(at)[-30:], []
-        prompt = "Записи:\n" + listed(pending, past) + prior(past)
+        prompt = "Записи:\n" + listed(pending, past) + prior(past, at)
         try:
-            story = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls).get("story")
+            answer = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls)
         except Paused as stop:
             self._unanswered(slot, stop)
             raise
-        number = story.get("main") if story else None
-        if type(number) is not int or not 0 < number <= len(pending) or not said(story.get("title"), 200):
+        story = answer.get("story") or {}
+        number = story.get("main")
+        told = {n for n in (answer["known"] if isinstance(answer.get("known"), list) else [])
+                if type(n) is int and 0 < n <= len(pending)}
+        self._known([pending[n-1] for n in told])
+        if type(number) is not int or not 0 < number <= len(pending) or number in told or not said(story.get("title"), 200):
             return 0
         if (score(story.get("score")) or 0) < PRESSING:
             return 0
@@ -561,8 +586,10 @@ class Desk:
                       kind="news", score=score(story.get("score")), title=said(story["title"], 200),
                       why=said(story.get("why"), 300), urgent=True, **self.swayed(story))
         jobs = {job["assessment_id"]: job for job in pending}
-        members, known = self.members(chosen, jobs), received(past)
-        if re.fullmatch(r"p\d+", str(story.get("sent"))) or any(url in known for job in members for url in addresses(job)):
+        members, main, known = self.members(chosen, jobs), pending[number-1], received(past)
+        story = [pending[n-1] for n in sorted(also | {number})]
+        if not main["item"].get("prices") and main["source_url"] in known:
+            self._known(story)
             return 0        # The reader knows the story. What is new in it comes with the digest.
         with ThreadPoolExecutor(8) as pool:
             urls = list(dict.fromkeys(url for job in members for url in behind(job)))
@@ -572,7 +599,8 @@ class Desk:
         except Paused as stop:
             self._unanswered(slot, stop)
             card = dict(title=chosen["title"], what="", why=chosen["why"], url=jobs[chosen["main"]]["source_url"])
-        if card["url"] in known:
+        if not main["item"].get("prices") and card["url"] in known:
+            self._known(story)
             return 0
         progress = dict(calls=calls, cards={chosen["main"]: card}, choice=dict(stories=[chosen], repeats={}, left={}))
         return len(self._publish(f"{slot}:{chosen['main'][:16]}", at, progress, jobs, on_saved))

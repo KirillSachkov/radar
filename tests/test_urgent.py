@@ -3,7 +3,7 @@ import unittest
 
 from radar import service
 from radar.events import moment
-from tests.test_desk import Stand, at
+from tests.test_desk import URL, Stand, at
 
 
 class UrgentTests(Stand):
@@ -34,15 +34,38 @@ class UrgentTests(Stand):
         self.tick(at("10:00"))
         self.assertEqual(len(self.wire.sent()), 1)
         known = self.stages("card")
-        for hour, title, answer in ((14, "Другой Atlas снова", dict(main=1, sent="p1")),     # named by the model
-                                    (15, "Снова Atlas 2", dict(main=2, sent=None)),          # the address is the same
-                                    (16, "Совсем новый Atlas", dict(main=3, score=6))):      # not pressing enough
-            self.model.urgent = {**self.story, "also": [], **answer}
+        for hour, title, answer, told in (
+                (14, "Другой Atlas снова", None, [1]),                  # named by the model
+                (15, "Снова Atlas 2", dict(main=1), []),                # the address is the same
+                (16, "Совсем новый Atlas", dict(main=1, score=6), [])):  # not pressing enough
+            self.model.urgent, self.model.known = answer and {**self.story, "also": [], **answer}, told
             self.feed("feed:a", at(f"{hour}:00"), title)
             self.tick(at(f"{hour}:12"))
             self.tick(at(f"{hour}:24"))
         self.assertEqual((len(self.wire.sent()), self.stages("urgent"), self.stages("card")), (1, 3, known))
-        self.assertIn("(та же ссылка, что p1)", next(user for stage, _, user in reversed(self.model.prompts) if stage == "urgent"))
+        asked = [user for stage, _, user in self.model.prompts if stage == "urgent"]
+        self.assertIn("(та же ссылка, что p1)", asked[1])
+        self.assertIn("p1. 2026-12-29 Вышел Atlas 2 — Стало", asked[0])
+        self.assertNotIn("Другой Atlas", asked[1] + asked[2])           # does not hide other news
+
+    def test_a_second_change_of_the_same_price_page_is_news(self):
+        def page(when, price):
+            self.archive.grant("news", "feed:prices")
+            self.models.allow("news", "feed:prices", providers=[URL])
+            self.archive.ingest(dict(schema=1, mode="live", source="feed:prices", run=when, adapter_revision="t:1", observed_at=when,
+                                     items=[dict(external_id=f"p{price}", title="Цены", text="", published_at=when, source_url="https://a.example/pricing",
+                                                 metadata=dict(prices={"Pro": price}, product="Atlas"))]))
+        page(at("08:00", 28), "$20")
+        page(at("08:00"), "$25")
+        self.tick(at("10:00"))
+        self.assertEqual(len(self.wire.sent()), 1)
+        page(at("14:00"), "$100")
+        self.model.urgent = {**self.story, "also": []}
+        self.tick(at("14:12"))
+        self.tick(at("14:24"))
+        self.assertEqual(self.stages("urgent"), 1)
+        self.assertFalse(self.wire.sent()[-1]["disable_notification"])
+        self.assertNotIn("та же ссылка", self.model.prompts[-2][2])
 
     def test_ordinary_news_waits_and_questions_are_limited(self):
         for hour in range(0, 24):
