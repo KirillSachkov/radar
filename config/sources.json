@@ -83,7 +83,7 @@
   {"name": "opencode_releases", "type": "rss", "url": "https://github.com/anomalyco/opencode/releases.atom", "limit": 8},
   {"name": "anthropic_status", "type": "rss", "url": "https://status.claude.com/history.atom", "limit": 8},
   {"name": "openai_status", "type": "rss", "url": "https://status.openai.com/history.atom", "limit": 8},
-  {"name": "cursor_prices", "type": "pricing", "url": "https://cursor.com/pricing", "moved": ["grok.com"], "product": "Cursor", "plans": ["Plus", "Premium", "Ultra"], "interval": 21600},
+  {"name": "grok_prices", "type": "pricing", "url": "https://grok.com/pricing", "product": "Grok", "plans": ["Plus", "Premium", "Super", "Ultra"], "interval": 21600},
   {"name": "claude_prices", "type": "pricing", "url": "https://claude.com/pricing", "product": "Claude", "plans": ["Pro", "Max", "Ultra"], "interval": 21600},
   {"name": "cyberscoop", "type": "rss", "url": "https://cyberscoop.com/feed/", "limit": 15},
   {"name": "quanta_math", "type": "rss", "url": "https://www.quantamagazine.org/mathematics/feed/", "limit": 15},

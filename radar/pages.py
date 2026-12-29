@@ -1,8 +1,8 @@
 """Public pages without a feed: newsrooms, a changelog, price tables and Telegram previews."""
 from base64 import b64decode
 from datetime import datetime, timedelta
-from html import unescape
 from html.parser import HTMLParser
+from itertools import islice
 import re
 from urllib.parse import urljoin, urlsplit
 
@@ -16,7 +16,8 @@ HEADINGS = {"h1", "h2", "h3", "h4"}
 HEADERS = {"user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0 Safari/537.36",
            "accept": "text/html", "accept-language": "en-US,en;q=0.8"}
 DAY = timedelta(days=1)
-AD = re.compile(r"\berid\b|#(реклама|промо|ad)\b|^реклама\b", re.I | re.M)
+AD = re.compile(r"\berid\b|#(реклама|промо|ad)\b|^реклама\.", re.I | re.M)
+CARD, CLIMB, DATES = 2000, 15, 200     # the largest card in nodes, steps up from a date, dates of one page
 
 
 class Node:
@@ -117,15 +118,20 @@ def stamps(tree):
 
 def newsroom(entry, tree):
     """Go up from a date to the smallest block with a titled link of the same site, but not into the next date."""
-    base, found, dates = entry["url"], {}, list(stamps(tree))
-    around = {}
+    base, found, dates = entry["url"], {}, list(islice(stamps(tree), DATES))
+    around, size = {}, {}
+    for node in reversed(list(tree.walk())):
+        size[id(node)] = size.get(id(node), 0) + 1
+        if node.parent:
+            size[id(node.parent)] = size.get(id(node.parent), 0) + size[id(node)]
     for node, stamp in dates:
         while node:
             around.setdefault(id(node), set()).add(day(stamp) or stamp[:10])
             node = node.parent
     for node, stamp in dates:
-        card = node
-        while card and len(around[id(card)]) == 1:
+        card, steps = node, 0
+        while card and len(around[id(card)]) == 1 and size[id(card)] <= CARD and steps < CLIMB:
+            steps += 1
             links = [a for a in card.walk() if a.tag == "a" and own(base, a.attrs.get("href"))]
             heading = next((h.text() for h in card.walk() if h.tag in HEADINGS and h.text()), "")
             title = link = None
@@ -171,7 +177,7 @@ def changelog(entry, tree):
 
 
 def prices(entry, tree):
-    """Only plain monthly quotes next to the name of a plan. One table is one publication."""
+    """Only plain monthly quotes next to the name of a plan. One table a day, so that a return to old prices is seen."""
     words = [" ".join(piece.split()) for piece in tree.strings() if piece.strip()]
     found = {}
     for number, word in enumerate(words):
@@ -187,23 +193,30 @@ def prices(entry, tree):
         raise ValueError("Таблица цен не разобрана")
     title = f'{entry["product"]}: ' + ", ".join(f"{plan} {price}" for plan, price in found.items())
     # The page has no date. The archive knows when a table was first seen, the desk compares two tables.
-    return [dict(item("prices:" + digest(found)[:16], title, entry["url"], None, prices=found, product=entry["product"]),
+    return [dict(item(f'prices:{entry["today"]}:{digest(found)[:16]}', title, entry["url"], None, prices=found, product=entry["product"]),
                  time_kind="unknown")]
 
 
 def telegram(entry, tree):
-    found = []
-    for node in tree.walk():
-        post = node.attrs.get("data-post") or ""
-        body = next((n for n in node.walk() if n.has("js-message_text")), None) if post else None
-        stamp = next((n.attrs["datetime"] for n in node.walk() if n.tag == "time" and n.attrs.get("datetime")), None) \
-            if post else None
+    found, posts, stack = [], [], [tree]
+    while stack:
+        node = stack.pop()
+        if node.attrs.get("data-post"):
+            posts.append(node)
+        else:
+            stack.extend(child for child in reversed(node.children) if isinstance(child, Node))
+    if not posts:
+        raise ValueError("Нет страницы канала")
+    for node in posts:
+        post = node.attrs["data-post"]
+        body = node.find("js-message_text")
+        stamp = next((n.attrs["datetime"] for n in node.walk() if n.tag == "time" and n.attrs.get("datetime")), None)
         text = body.text() if body else ""
         if not text or not stamp or node.has("service_message"):
             continue
         links = []
         for a in body.walk():
-            href = unescape(a.attrs.get("href") or "") if a.tag == "a" else ""
+            href = (a.attrs.get("href") or "").replace("&amp;", "&") if a.tag == "a" else ""
             if href.startswith("https://") and len(href) <= 300 and not re.match(r"https://(t|telegram)\.me/", href):
                 links.append(href)
         if AD.search(text) or any("erid=" in link for link in links):
@@ -243,11 +256,11 @@ def collect(entry, *, source, run, start, end, fixtures=None):
         return dict(packet, status="failure", **transport.diagnostic)
     parse = changelog if urlsplit(entry.get("url", "")).hostname == "api-docs.deepseek.com" else KINDS[entry["type"]]
     try:
-        found = parse(entry, Tree(b64decode(reply["body"]).decode("utf-8", "replace")).root)
+        found = parse(dict(entry, today=end[:10]), Tree(b64decode(reply["body"]).decode("utf-8", "replace")).root)
     except (ValueError, KeyError, TypeError, AssertionError):
-        found = []
-    if not found:
-        # A page that lost its news is broken, not quiet.
+        found = None
+    if not found and (found is None or entry["type"] != "telegram_web"):
+        # A page that lost its news is broken, not quiet. A channel may consist of pictures.
         return dict(packet, status="failure")
     for row in found:
         stamp = row["published_at"]

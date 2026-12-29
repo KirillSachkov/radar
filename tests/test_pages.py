@@ -1,4 +1,5 @@
 """Pages without a feed. The markup repeats the real pages of 29.12.2026, shortened."""
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -41,6 +42,19 @@ class PageTests(unittest.TestCase):
             with self.subTest(url):
                 items = read(dict(type="listing", url=url), body)["items"]
                 self.assertEqual([(i["title"], i["source_url"]) for i in items], [(title, address)])
+
+    def test_news_about_advertising_is_not_an_advertisement(self):
+        body = post(1, "Реклама в ChatGPT: OpenAI начала показывать объявления") + post(2, "Реклама. ООО «Ромашка», erid: 2Vf")
+        channel = dict(type="telegram_web", channel="atlas_news")
+        self.assertEqual([i["external_id"] for i in read(channel, body)["items"]], ["1"])
+        self.assertEqual(read(channel, post(2, "#реклама"))["items"], [])
+        self.assertNotIn("status", read(channel, post(2, "#реклама")))
+
+    def test_a_hostile_page_does_not_hold_the_collector(self):
+        started = time.monotonic()
+        read(dict(type="listing", url="https://openai.com/news/"), "<div>" * 400 + "<p><time>Dec 28, 2026</time></p>" * 20_000)
+        read(dict(type="telegram_web", channel="x"), '<div data-post="x/1"><i>y</i>' * 20_000)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_a_moved_page_is_followed_only_to_a_known_site(self):
         entry = dict(name="x", type="telegram_web", channel="atlas_news")
@@ -91,6 +105,14 @@ class PagesInTheDigest(Stand):
         self.tick(at("10:00"))
         self.assertIn("Atlas меняет цены в месяц: Pro $20 → $25", self.model.prompts[0][2])
         self.assertEqual(len(self.wire.sent()), 1)
+        # A return to the old price is a change too, and the next one counts from it.
+        self.read("feed:prices", at("08:00", 30), entry, PRICES.format("$20"))
+        self.read("feed:prices", at("09:00", 31), entry, PRICES.format("$30"))
+        self.tick(at("09:30", 30))
+        self.tick(at("09:30", 31))
+        prompts = [prompt for stage, _, prompt in self.model.prompts if stage == "triage"]
+        self.assertIn("Pro $25 → $20", prompts[1])
+        self.assertIn("Pro $20 → $30", prompts[2])
 
     def test_a_retelling_leads_to_the_original(self):
         self.pages["https://atlas.example/2"] = dict(url="https://atlas.example/2", text="Atlas 2 вышел сегодня", links=[])
@@ -101,6 +123,13 @@ class PagesInTheDigest(Stand):
         self.assertEqual(stage, "card")
         self.assertLess(prompt.index("https://atlas.example/2"), prompt.index("https://t.me/atlas_news/1"))
         self.assertIn("https://atlas.example/2", self.wire.sent()[0]["text"])
+
+    def test_an_official_page_comes_before_the_addresses_of_a_post(self):
+        job = lambda key, **item: dict(source="feed:" + key, source_url=f"https://{key}.example/1", version_id=1,
+                                       item=dict(dict(title=key, text=key), **item))
+        jobs = dict(channel=job("channel", post=True, links=["https://promo.example/", "https://two.example/"]), vendor=job("vendor"))
+        members = self.desk.members(dict(main="channel", also=["vendor"]), jobs)
+        self.assertEqual([m["source"] for m in members], ["feed:vendor", "feed:channel"])
 
 
 if __name__ == "__main__":

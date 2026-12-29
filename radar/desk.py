@@ -117,7 +117,7 @@ def line(number, job):
 
 def behind(job):
     """Pages to open for a card. A post is read already, its addresses are not."""
-    return job["item"]["links"][:2] if job["item"].get("post") else [job["source_url"]]
+    return job["item"]["links"][:3] if job["item"].get("post") else [job["source_url"]]
 
 
 class Paused(Exception):
@@ -338,20 +338,22 @@ class Desk:
     def members(self, story, jobs):
         """The main publication, then the fullest of the others, retellings of channels last."""
         found = [jobs[key] for key in [story["main"], *story["also"]] if key in jobs]
-        return [found[0], *sorted(found[1:], key=lambda job: (bool(job["item"].get("post")), -len(job["item"]["text"])))][:4]
+        return sorted(found, key=lambda job: (bool(job["item"].get("post")), job is not found[0], -len(job["item"]["text"])))[:4]
 
     def write(self, story, members, opened, at, calls):
         """A card from up to three pages. The link comes from the pages, never from the model's memory."""
-        pages = []
+        pages, posts = [], []
         for job in members:
             # An unread main page still gives the words of its feed.
             found = [(job, page) for url in behind(job)
                      if (page := opened[url])["text"] or job is members[0] and not job["item"].get("post")]
             if job["item"].get("post"):
                 # The addresses of a post come before the post: a retelling is the last resort.
-                found.append((job, dict(url=job["source_url"], text=job["item"]["text"], links=job["item"]["links"])))
+                posts.append((job, dict(url=job["source_url"], text=job["item"]["text"], links=job["item"]["links"])))
             pages += found
-        pages = pages[:3]
+        # An address of a post may be an advertisement, so without a choice the card leads to the post itself.
+        spare = pages[0][1]["url"] if not members[0]["item"].get("post") else posts[0][1]["url"]
+        pages = pages[:3] + posts[:1]
         texts = []
         links = list(dict.fromkeys(page["url"] for _, page in pages))
         own = {urlsplit(link).hostname for link in links}
@@ -366,7 +368,7 @@ class Desk:
                            story["main"][:16])
         if not answer:
             raise Paused("invalid")
-        number, url = answer.get("link"), links[0]
+        number, url = answer.get("link"), spare
         if type(number) is int and 0 < number <= len(links):
             choice = links[number-1]
             # A link of the page is a promise. Take it only when it opens.
