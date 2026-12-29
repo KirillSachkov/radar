@@ -13,7 +13,7 @@ from .search import Search
 from .archive import digest, encode, utc
 from .audience import Audience
 from .bot import Bot
-from .delivery import schedule as current_slot
+from .delivery import quiet, schedule as current_slot
 from .desk import GRACE, Desk, Paused
 from .events import moment
 from .horizon import selected
@@ -201,6 +201,14 @@ def desk(archive, name, options, folder, **replace):
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
 
 
+def urgent_now(bot, settings, row, at, hold):
+    """A message out of turn makes sense when it can be sent at once and no digest is near."""
+    now = moment(at).astimezone(bot.zone())
+    upcoming = current_slot(settings, now)[1]
+    return (not hold and not row["paused"] and not quiet(settings, now) and bot._left(settings, now, True) > 0
+            and (upcoming is None or upcoming - now > timedelta(minutes=40)))
+
+
 def desk_step(editor, bot, at, *, hold=False, ideas=2):
     """Review what came and edit the digest when its time has come. A pause also stops the spending on digests."""
     row = bot._settings()
@@ -209,6 +217,11 @@ def desk_step(editor, bot, at, *, hold=False, ideas=2):
     report = editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
     if editor.idle_until:
         return report
+    if urgent_now(bot, settings, row, at, hold):
+        try:
+            report["urgent"] = editor.alarm(at, bot.on_saved)
+        except Paused as stop:
+            report["urgent"] = str(stop)
     pulse = Pulse(editor)
     done = slot and editor.slot(utc(slot.isoformat()))
     try:

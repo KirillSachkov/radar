@@ -28,6 +28,8 @@ def validate(options):
     if (set(options) != set(DEFAULTS) or not options["slots"] or len(options["quiet"]) != 2
             or any(type(options[k]) is not int or options[k] < 0 for k in ("digest_limit", "urgent_limit"))):
         raise ValueError("Проверьте расписание и лимиты")
+    if len(set(options["slots"])) != len(options["slots"]) or len(options["slots"]) > 6:
+        raise ValueError("Нужно от одного до шести разных времён")
     ZoneInfo(options["timezone"])
     for value in [*options["slots"], *options["quiet"]]:
         if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):

@@ -26,14 +26,14 @@ def at(clock, day=29):
 class Model:
     """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
     def __init__(self):
-        self.prompts, self.fail, self.garbage, self.ideas = [], None, {}, []
+        self.prompts, self.fail, self.garbage, self.ideas, self.urgent, self.mark = [], None, {}, [], None, {}
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
 
     def __call__(self, route, body):
         system, user = (m["content"] for m in body["messages"])
-        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
+        stage = "urgent" if "Следующая подборка будет позже" in system else "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
             "topics" if "размечаешь посты" in system else "ideas" if "инфоповодов" in system else "card")
         self.prompts.append((stage, system, user))
         if stage in self.garbage:
@@ -44,7 +44,9 @@ class Model:
         lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
         if stage == "triage":
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
-                                      why="не его тема" if "Рецепт" in t else "по теме") for n, t in lines])
+                                      why="не его тема" if "Рецепт" in t else "по теме", **self.mark) for n, t in lines])
+        elif stage == "urgent":
+            answer = dict(story=self.urgent)
         elif stage == "topics":
             answer = dict(items=[dict(n=int(n), topic="инструменты и сервисы" if "инструмент" in t else "происшествия и безопасность",
                                       form="новость") for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M)])
@@ -81,7 +83,7 @@ class Wire:
 
 class Stand(unittest.TestCase):
     """An archive, a recorded model and a recorded chat."""
-    ideas = 0
+    ideas = alarms = 0
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -100,6 +102,7 @@ class Stand(unittest.TestCase):
         clock = lambda: datetime.fromisoformat(self.now).timestamp()
         self.models = Models(self.archive, text=[Route(URL, "m", "k", 1, 1)], transport=self.model, clock=clock)
         self.bot.models = self.models
+        self.bot.configure(urgent_limit=self.alarms)
         if not self.archive.db.execute("SELECT 1 FROM model_limits").fetchone():
             self.models.budgets(10**12, {PROJECT: 10**12}, daily=100_000_000)
         self.desk = Desk(self.archive, PROJECT, USER, reader=self.models, editor=self.models, interests="Любит Atlas",
@@ -294,7 +297,7 @@ class DeskTests(Stand):
         self.assertEqual(len(self.wire.sent()), 1)
         self.feed("feed:a", at("11:00"), "Beam для голоса")
         self.tick(at("12:00"))
-        self.assertIn("– мимо: Вышел Atlas 2", self.model.prompts[-1][1])
+        self.assertIn("m1. мимо: Вышел Atlas 2", self.model.prompts[-1][1])
         self.command(marked["callback_data"], at("12:01"), callback="2", message=dict(message_id=1))
         self.assertEqual(self.bot.feedback.list(PROJECT, str(USER), at=at("12:02")), [])
 

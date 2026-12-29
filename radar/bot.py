@@ -95,7 +95,9 @@ class Bot(Delivery):
             return self._sources(at, int(args or "0"))
         if action == "schedule":
             try:
-                self.configure(slots=args.split())
+                if not args.strip():
+                    raise ValueError("Укажите время через пробел, например /schedule 10:00 18:00")
+                self.configure(slots=sorted(args.split()))
             except ValueError as wrong:
                 return self._reply(str(wrong))
             return self._settings_message(at)

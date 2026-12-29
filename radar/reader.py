@@ -20,7 +20,7 @@ MARKS = {"like": "Интересно", "miss": "Мимо", "repeat": "Повто
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
          "known": "Учту: эту новость ты уже знал", "write": "Сохранил в избранное"}
 STAGES = {"triage": "разбор", "choice": "выбор", "card": "карточки",
-          "topics": "темы каналов", "ideas": "инфоповоды"}
+          "urgent": "срочное", "topics": "темы каналов", "ideas": "инфоповоды"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 STATES = {"failure": "не ответил", "blocked": "закрыл доступ", "partial_failure": "ответил не полностью",
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
@@ -97,7 +97,7 @@ class Reader(Bot):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
         idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
-        lines = [("Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
+        lines = [("Срочно\n" if job["urgent"] else "Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
         if card["what"]:
             lines.append(escape(card["what"]))
         lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
@@ -192,12 +192,49 @@ class Reader(Bot):
             return self.channels(at)
         if action in ("current", "tools", "ideas", "favorites"):
             return self.listing(action, at)
+        if action in ("quiet", "limit", "urgent"):
+            return self.adjust(action, args, at)
+        if action == "marks":
+            return self.marked(at)
         if action in ("settings", "sources", "schedule", "pause", "resume", "learn", "ignore"):
             if action == "resume":
                 self.pause(False)
                 return self._settings_message(at)
             return super()._route(f"{action} {args}".strip(), callback, at)
         raise ValueError
+
+    def adjust(self, name, args, at):
+        words = args.split()
+        try:
+            if name == "quiet":
+                if len(words) != 2:
+                    raise ValueError("Укажите начало и конец тишины, например /quiet 23:00 09:00")
+                self.configure(quiet=words)
+            else:
+                low, high, key = (1, 10, "digest_limit") if name == "limit" else (0, 5, "urgent_limit")
+                if len(words) != 1 or not re.fullmatch(r"\d{1,2}", words[0], re.A) or not low <= int(words[0]) <= high:
+                    raise ValueError(f"Нужно одно число от {low} до {high}, например /{name} {high // 2}")
+                self.configure(**{key: int(words[0])})
+        except ValueError as wrong:
+            return self._reply(escape(str(wrong)))
+        return self._settings_message(at)
+
+    def marked(self, at):
+        """Decisions the models explained by a mark of the reader."""
+        jobs = [job for job in self.jobs(at, 14, "selected", "rejected", "pending") if job.get("swayed")]
+        total = len(self.feedback.list(*self.actor, at=at))
+        if not jobs:
+            return self._reply(f"Отметок: {total}. За две недели они ещё не изменили ни одного решения."
+                               if total else "Отметок пока нет. Они ставятся кнопками под новостью.")
+        came = [job for job in jobs if job["status"] == "selected"]
+        lines = [f"<b>След отметок за две недели</b>\nОтметок: {total}, повлияли на новостей: {len(jobs)}, из них пришло: {len(came)}"]
+        for job in [*came[:5], *[job for job in jobs if job["status"] != "selected"][:8]]:
+            state = {"selected": "Пришла", "pending": "Ждёт подборки"}.get(job["status"], "Не прошла")
+            lines.append(f'{state}: {anchor(job["source_url"], job["change"]["summary"][:100])}\n{self.influence(job)}')
+        return self._reply("\n\n".join(lines))
+
+    def influence(self, job):
+        return f'Повлияла отметка «{escape(job["swayed"]["mark"])}»: {escape(job["swayed"]["title"][:120])}'
 
     def listing(self, section, at):
         if section == "favorites":
@@ -284,6 +321,8 @@ class Reader(Bot):
             stage = {"triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Не вошла в подборку",
                      "room": "Подошла по теме, но в подборках не хватило места"}.get(job["stage"], "Не вошла")
             lines.append(f'{stage}, оценка {grade}. {escape(job["reason"])}')
+        if job.get("swayed"):
+            lines.append(self.influence(job))
         evidence = sorted(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
         seen = [f'{self.when(e["published_at"], e.get("whole_day"))} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
         lines.append(f"<b>Публикации: {len(evidence)}</b>\n" + "\n".join(seen))
@@ -297,7 +336,7 @@ class Reader(Bot):
         parts = [f'{STAGES.get(name, name)} {rubles(cost)}' for name, cost in money["stages"].items()]
         if money["limit"] and money["left"] < money["limit"] * .05:
             parts.append("лимит почти исчерпан: сбор идёт, отбор ждёт полуночи")
-        last = self.db.execute("""SELECT slot,state,progress FROM desk_slots WHERE project=? AND slot NOT LIKE 'ideas:%' ORDER BY slot DESC LIMIT 1""",
+        last = self.db.execute("""SELECT slot,state,progress FROM desk_slots WHERE project=? AND slot GLOB '[0-9]*' ORDER BY slot DESC LIMIT 1""",
                                (self.project,)).fetchone()
         lines = [f'<b>{"Пауза" if state["paused"] else "Подборки приходят сами"}</b>']
         if state["next_at"] and not state["paused"]:
@@ -308,13 +347,15 @@ class Reader(Bot):
                     "failed": "не собралась, модель не ответила"}.get(last["state"], "собирается")
             lines.append(f'Последняя – {self.when(last["slot"])}: {note}')
         lines += [f'Расписание: {", ".join(state["slots"])}, до {state["digest_limit"]} новостей за раз',
-                  f'Тишина: {"–".join(state["quiet"])}', spent + (f' ({", ".join(parts)})' if parts else "")]
+                  f'Тишина: {"–".join(state["quiet"])}', f'Срочных: до {state["urgent_limit"]} в день', spent + (f' ({", ".join(parts)})' if parts else "")]
         if state["review"]:
             lines.append(f'Не подтверждена отправка: {len(state["review"])}. Повторно они не придут')
-        lines.append("Сменить время: <code>/schedule 10:00 18:00</code>")
+        lines.append("<b>Изменить</b>\n<code>/schedule 10:00 18:00</code> – время подборок\n"
+                     "<code>/quiet 23:00 09:00</code> – тишина\n<code>/limit 5</code> – новостей в подборке\n"
+                     "<code>/urgent 2</code> – срочных в день, 0 – не присылать")
         learning = self.feedback.learning(*self.actor, at=at)
         return self._reply("\n".join(lines), {
-            **({"Возобновить": "resume"} if state["paused"] else {"Пауза": "pause"}),
+            "След отметок": "marks", **({"Возобновить": "resume"} if state["paused"] else {"Пауза": "pause"}),
             **({"Не учитывать отметки": "ignore"} if learning else {"Учитывать отметки": "learn"})})
 
     def _sources(self, at, offset):
