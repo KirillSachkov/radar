@@ -28,7 +28,7 @@ STATES = {"failure": "не ответил", "blocked": "закрыл досту�
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
 MESSAGE = 4096      # the longest text Telegram takes, in units of UTF-16
-LATE = 1800         # seconds after which an unsent urgent message is not urgent
+LATE = 1800         # seconds after which an unsent message comes without its sound
 PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
 
 
@@ -560,7 +560,7 @@ class Reader(Bot):
         lines = [f'<b>{"Пауза" if state["paused"] else "Новости приходят сразу"}</b>',
                  f'За сутки пришло: {day["sent"]}' + (f'. От находки до чата обычно {minutes(day["median"])}, дольше всего {minutes(day["worst"])}'
                                                      if day["sent"] else ""),
-                 "Со звуком только срочное" + (f', с {state["quiet"][0]} до {state["quiet"][1]} всё без звука' if len(set(state["quiet"])) > 1 else ""),
+                 "Со звуком срочное и важное" + (f', с {state["quiet"][0]} до {state["quiet"][1]} всё без звука' if len(set(state["quiet"])) > 1 else ""),
                  spent + (f' ({", ".join(parts)})' if parts else "")]
         if state["review"]:
             lines.append(f'Не подтверждена отправка: {len(state["review"])}. Проверю сам')

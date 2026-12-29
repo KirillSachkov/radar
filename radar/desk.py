@@ -25,6 +25,7 @@ CANDIDATE = 7       # score of the first reading that reaches the editor
 SEND = 7            # score of the editor that reaches the reader
 PRESSING = 8        # score of a new fact in a known story
 LEVELS = ("urgent", "strong", "news")   # what the first line of a card says, loudest first
+RINGS = ("urgent", "strong")            # levels that come with a sound
 ROUND = 12          # candidates the editor weighs at once
 WINDOW = timedelta(hours=26)
 WAIT = timedelta(seconds=45)   # the longest a lone headline waits for company
@@ -60,7 +61,7 @@ CHOICE = """Ты редактор личной ленты. Новости при
 – "urgent" – громкое событие, о котором сегодня заговорят все, кто следит за ИИ, или надо действовать сегодня: взлом или утечка у известной компании, массовый сбой или блокировка сервиса, которым пользуются многие, выход новой главной модели ведущей лаборатории, лимит или выгода, которые сегодня пропадут. Громкое событие срочно и тогда, когда о нём пока говорит один пересказ: неподтверждённое отметят отдельно.
 – "strong" – сильная новость, которая может подождать до вечера: заметная новая возможность, цена или правило продукта, которым пользуются многие, новая модель другой известной лаборатории, находка, которая меняет работу многих.
 – "news" – остальное, это самый частый уровень: опыт и советы авторов, исследования и сравнения, находки в коде приложений, слух о малоизвестной компании, инструменты и модели для узкого круга.
-От "urgent" телефон звенит, таких новостей обычно одна–три в день, сильных – несколько. Сомневаешься – ставь уровень ниже. Исследование, уязвимость, которую показали исследователи и уже закрыли, совет, мнение и чужой опыт срочными не бывают. У продолжения суди только новый факт.
+От "urgent" и "strong" телефон звенит. Срочных новостей обычно одна–три в день, сильных – несколько. Сомневаешься – ставь уровень ниже. Исследование, уязвимость, которую показали исследователи и уже закрыли, совет, мнение и чужой опыт срочными не бывают. У продолжения суди только новый факт.
 7. main – первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
 
 Каждая запись попадает ровно в одно место: stories, repeats или left.
@@ -510,7 +511,7 @@ class Desk:
                 level = story["level"] if story.get("level") in LEVELS else "news"
                 stories.append(dict(
                     main=main, also=keys[1:], kind="tools" if story.get("kind") == "tool" else "news", score=worth,
-                    level=level, urgent=level == "urgent", title=said(story.get("title"), 200) or job["item"]["title"],
+                    level=level, urgent=level in RINGS, title=said(story.get("title"), 200) or job["item"]["title"],
                     why=said(story.get("why"), 300), **(dict(before=past[before-1]["assessment_id"], fresh=fresh) if before else {}),
                     **self.swayed(story)))
         for row in rows(answer, "left"):

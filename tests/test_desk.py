@@ -175,7 +175,7 @@ class StreamTests(Stand):
         self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive says vendor", at("08:15"))["text"])
         self.assertIn("От находки до чата обычно 1 мин", self.command("/settings", at("08:16"))["text"])
 
-    def test_every_story_comes_at_any_hour_and_only_urgent_news_rings_by_day(self):
+    def test_every_story_comes_at_any_hour_and_loud_news_rings_by_day(self):
         self.feed("feed:a", at("10:00"), *[f"Beam номер {'я' * n}" for n in range(1, 31)])
         for minute in range(1, 6):
             self.tick(at(f"10:0{minute}"))
@@ -357,9 +357,9 @@ class StreamTests(Stand):
     def test_the_first_line_tells_what_kind_of_news_it_is(self):
         for level, kind, page, line, silent in (
                 ("urgent", "news", dict(doubt="Google молчит, пишет один канал"), "🚨 Срочно · ⚠️ Не подтверждено", False),
-                ("strong", "news", {}, "🔥 Важное", True), ("news", "news", dict(doubt=None), "📰 Новость", True), ("news", "news", dict(doubt="null"), "📰 Новость", True),
+                ("strong", "news", {}, "🔥 Важное", False), ("news", "news", dict(doubt=None), "📰 Новость", True), ("news", "news", dict(doubt="null"), "📰 Новость", True),
                 ("loud", "news", {}, "📰 Новость", True), (None, "news", {}, "📰 Новость", True),
-                ("news", "tool", {}, "🛠 Инструмент", True), ("strong", "tool", {}, "🔥 Важное · Инструмент", True),
+                ("news", "tool", {}, "🛠 Инструмент", True), ("strong", "tool", {}, "🔥 Важное · Инструмент", False),
                 ("urgent", "tool", {}, "🚨 Срочно · Инструмент", False)):
             with self.subTest(line=line, level=level):
                 self.setUp()
