@@ -25,6 +25,7 @@ MONTHS = "января февраля марта апреля мая июня и
 STATES = {"failure": "не ответил", "blocked": "закрыл доступ", "partial_failure": "ответил не полностью",
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
+LATE = 1800         # seconds after which an unsent urgent message is not urgent
 
 
 def rubles(amount):
@@ -54,6 +55,19 @@ class Reader(Bot):
     def _left(self, settings, now, urgent):
         # The desk already kept each digest within its size. Cards delayed by an outage come with the next one.
         return super()._left(settings, now, True) if urgent else 1
+
+    def urgent_room(self, settings, now):
+        """Urgent messages still allowed today. One on its way takes its place too."""
+        waiting, = self.db.execute("""SELECT count(*) FROM bot_delivery WHERE project=? AND recipient=?
+                                      AND urgent AND status='pending'""", self.scope).fetchone()
+        return self._left(settings, now, True) - waiting
+
+    def tick(self, *, at):
+        # What could not be sent at once is no longer urgent. It comes quietly with the next digest.
+        with self.db:
+            self.db.execute("""UPDATE bot_delivery SET urgent=0 WHERE project=? AND recipient=? AND urgent
+                               AND status='pending' AND queued<?""", (*self.scope, moment(at).timestamp() - LATE))
+        super().tick(at=at)
 
     def changes(self, rows, at):
         # A withdrawn source removes the card itself, so the card is the evidence.
@@ -93,11 +107,11 @@ class Reader(Bot):
         return [[button("like"), button("miss")], [button("repeat"), button("known")],
                 [button("write"), dict(text="Почему здесь", callback_data="why " + key)]]
 
-    def card(self, job):
+    def card(self, job, urgent=False):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
         idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
-        lines = [("Срочно\n" if job["urgent"] else "Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
+        lines = [("Срочно\n" if urgent else "Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
         if card["what"]:
             lines.append(escape(card["what"]))
         lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
@@ -117,7 +131,7 @@ class Reader(Bot):
     def message(self, cards, *, urgent=False, at=None):
         self.require_access()
         job = cards[0]
-        return self._reply(self.card(job), urgent=urgent,
+        return self._reply(self.card(job, urgent), urgent=urgent,
                            rows=self.keyboard(job["assessment_id"][:32], at or job["at"]))
 
     # Lookups. The archive grows by hundreds of rows a day, so ask the database, not a list.
@@ -227,7 +241,8 @@ class Reader(Bot):
             return self._reply(f"Отметок: {total}. За две недели они ещё не изменили ни одного решения."
                                if total else "Отметок пока нет. Они ставятся кнопками под новостью.")
         came = [job for job in jobs if job["status"] == "selected"]
-        lines = [f"<b>След отметок за две недели</b>\nОтметок: {total}, повлияли на новостей: {len(jobs)}, из них пришло: {len(came)}"]
+        off = "" if self.feedback.learning(*self.actor, at=at) else "\nСейчас учёт отметок выключен."
+        lines = [f"<b>След отметок за две недели</b>\nОтметок: {total}, повлияли на новостей: {len(jobs)}, из них пришло: {len(came)}{off}"]
         for job in [*came[:5], *[job for job in jobs if job["status"] != "selected"][:8]]:
             state = {"selected": "Пришла", "pending": "Ждёт подборки"}.get(job["status"], "Не прошла")
             lines.append(f'{state}: {anchor(job["source_url"], job["change"]["summary"][:100])}\n{self.influence(job)}')
@@ -347,7 +362,7 @@ class Reader(Bot):
                     "failed": "не собралась, модель не ответила"}.get(last["state"], "собирается")
             lines.append(f'Последняя – {self.when(last["slot"])}: {note}')
         lines += [f'Расписание: {", ".join(state["slots"])}, до {state["digest_limit"]} новостей за раз',
-                  f'Тишина: {"–".join(state["quiet"])}', f'Срочных: до {state["urgent_limit"]} в день', spent + (f' ({", ".join(parts)})' if parts else "")]
+                  f'Тишина: {"–".join(state["quiet"]) if len(set(state["quiet"])) > 1 else "нет"}', f'Срочных: до {state["urgent_limit"]} в день', spent + (f' ({", ".join(parts)})' if parts else "")]
         if state["review"]:
             lines.append(f'Не подтверждена отправка: {len(state["review"])}. Повторно они не придут')
         lines.append("<b>Изменить</b>\n<code>/schedule 10:00 18:00</code> – время подборок\n"

@@ -205,7 +205,7 @@ def urgent_now(bot, settings, row, at, hold):
     """A message out of turn makes sense when it can be sent at once and no digest is near."""
     now = moment(at).astimezone(bot.zone())
     upcoming = current_slot(settings, now)[1]
-    return (not hold and not row["paused"] and not quiet(settings, now) and bot._left(settings, now, True) > 0
+    return (not hold and not row["paused"] and not quiet(settings, now) and bot.urgent_room(settings, now) > 0
             and (upcoming is None or upcoming - now > timedelta(minutes=40)))
 
 

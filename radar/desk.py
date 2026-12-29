@@ -317,7 +317,8 @@ class Desk:
                                        (self.project,)).fetchall():
                 job = json.loads(row[0])
                 if job["profile"] == "desk" and moment(job["change"]["event_at"]) < edge:
-                    self._finish(job, status="rejected", stage="choice" if job["stage"] == "choice" else "room")
+                    self._finish(job, status="rejected", stage="choice" if job["stage"] == "choice" else "room",
+                                 **({} if job["stage"] == "choice" else {"swayed": None}))
 
     # The digest
 
@@ -471,16 +472,17 @@ class Desk:
                 self._finish(job)
                 selected.append(job)
                 for other in also:
-                    self._finish(other, status="rejected", stage="repeat", merged_into=job["assessment_id"],
+                    self._finish(other, status="rejected", stage="repeat", merged_into=job["assessment_id"], swayed=None,
                                  reason=f'Та же новость, что «{card["title"]}»')
             for key, before in choice["repeats"].items():
                 old = self.store.get(self.project, before)
                 if key in jobs:
-                    self._finish(jobs[key], status="rejected", stage="repeat", merged_into=before,
+                    self._finish(jobs[key], status="rejected", stage="repeat", merged_into=before, swayed=None,
                                  reason=f'Уже приходило: «{old["card"]["title"]}»' if old else "Уже приходило")
             for key, reason in choice["left"].items():
                 if key in jobs and reason:
-                    self._finish(jobs[key], stage="choice", reason=reason, **choice.get("marked", {}).get(key, {}))
+                    self._finish(jobs[key], stage="choice", reason=reason,
+                                 **{"swayed": None, **choice.get("marked", {}).get(key, {})})
             if selected:
                 edition = dict(project=self.project, at=at, mode="live", revision=self.revision,
                                edition_id=digest([self.project, slot]), overview={}, markdown={},
@@ -514,7 +516,15 @@ class Desk:
         prompt = "Записи:\n" + "\n".join(line(n, job) for n, job in enumerate(pending, 1))
         if past:
             prompt += "\n\nУже приходило:\n" + "\n".join(f'– {job["at"][:10]} {job["card"]["title"]}' for job in past)
-        story = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls).get("story")
+        try:
+            story = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls).get("story")
+        except Paused as stop:
+            if str(stop) == "unknown":
+                # Its reservation is taken from the evening digest. The second one ends the checks of the day.
+                with self.db:
+                    self.db.execute("UPDATE desk_slots SET attempts=attempts+? WHERE project=? AND slot=?",
+                                    (ALARM_CHECKS // 2, self.project, slot))
+            raise
         number = story.get("main") if story else None
         if type(number) is not int or not 0 < number <= len(pending) or not said(story.get("title"), 200):
             return 0
@@ -522,7 +532,7 @@ class Desk:
                 if type(n) is int and 0 < n <= len(pending) and n != number}
         chosen = dict(main=pending[number-1]["assessment_id"], also=[pending[n-1]["assessment_id"] for n in sorted(also)],
                       kind="news", score=score(story.get("score")), title=said(story["title"], 200),
-                      why=said(story.get("why"), 300), urgent=True)
+                      why=said(story.get("why"), 300), urgent=True, **self.swayed(story))
         jobs = {job["assessment_id"]: job for job in pending}
         members = self.members(chosen, jobs)
         with ThreadPoolExecutor(8) as pool:

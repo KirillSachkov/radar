@@ -1,7 +1,8 @@
 """News that cannot wait, settings from the chat and the trace of the owner's marks."""
 import unittest
 
-from tests.test_desk import PROJECT, Stand, at
+from radar import service
+from tests.test_desk import Stand, at
 
 
 class UrgentTests(Stand):
@@ -60,9 +61,31 @@ class UrgentTests(Stand):
         for minute in range(21, 59, 5):
             self.tick(at(f"14:{minute}"))
         self.assertEqual(self.stages("urgent"), 1)
+        self.feed("feed:a", at("15:00"), "Вышел Atlas 3")
+        self.feed("feed:a", at("16:00"), "Вышел Atlas 4")
+        for clock in ("15:12", "15:30", "15:40", "16:12", "16:30", "16:59"):
+            self.tick(at(clock))
+        self.assertEqual(self.stages("urgent"), 2)
         self.model.fail = None
         self.tick(at("18:01"))
         self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+
+
+    def test_an_outage_neither_exceeds_the_limit_nor_loses_the_news(self):
+        self.model.urgent = dict(self.story, also=[])
+        for hour in (14, 15, 16):
+            self.feed("feed:a", at(f"{hour}:00"), f"Atlas ломается, часть {'я' * hour}")
+            for minute in (12, 24):
+                self.now = at(f"{hour}:{minute}")
+                service.desk_step(self.desk, self.bot, self.now, ideas=0)
+        self.assertEqual(self.stages("urgent"), 2)
+        self.model.urgent = None
+        self.bot.tick(at=at("17:00"))
+        self.assertEqual(self.wire.sent(), [])
+        self.tick(at("18:01"))
+        texts = self.wire.sent()
+        self.assertGreaterEqual(len(texts), 2)
+        self.assertTrue(all(m["disable_notification"] and not m["text"].startswith("Срочно") for m in texts))
 
 
 class ChatTests(Stand):
