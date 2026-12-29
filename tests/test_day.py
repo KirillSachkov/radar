@@ -30,6 +30,7 @@ FIXTURES = {
     "feed": [{"text": FEED}],
     "hn": [{"json": {"hits": HITS["hits"][:2]}, "match": ["hn.algolia.com/api/v1/search?", "tags=front_page"]}],
     "closed": [{"status_code": 403}],
+    "page": [{"text": "<html>Новости переехали</html>"}],
 }
 
 
@@ -43,9 +44,8 @@ class Day(unittest.TestCase):
             result = collect(archive)
         self.assertEqual((result["received"], result["fresh"], len(result["news"])), (3, 3, 2))
         self.assertEqual(result["news"][0]["sources"], ["feed", "hn"])
-        self.assertEqual(result["failed"], [("closed", "сайт ответил ошибкой HTTP 403")])
+        self.assertEqual(result["failed"], [("closed", "сайт ответил ошибкой HTTP 403"), ("page", "ответ не читается")])
         self.assertEqual(result["skipped"], [
-            ("page", "страница без ленты, нужен отдельный разбор HTML"),
             ("off", "выключен в ai-news-bot"), ("odd", "тип carrier_pigeon не поддержан")])
         page = day.render(result)
         for text in ('href="https://example.org/atlas', "feed, hn", 'datetime="2026-12-29T09:00:00Z"',

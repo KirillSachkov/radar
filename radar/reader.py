@@ -62,7 +62,14 @@ class Reader(Bot):
     def zone(self):
         return ZoneInfo(json.loads(self._settings()["settings"])["timezone"])
 
-    def when(self, stamp):
+    def happened(self, job):
+        main = job["change"]["evidence"][0]
+        return self.when(main["published_at"], main.get("whole_day"))
+
+    def when(self, stamp, whole_day=False):
+        if whole_day:
+            stamp = moment(stamp)
+            return f"{stamp.day} {MONTHS[stamp.month-1]}"
         local = moment(stamp).astimezone(self.zone())
         return f"{local.day} {MONTHS[local.month-1]}, {local:%H:%M}"
 
@@ -91,7 +98,7 @@ class Reader(Bot):
         if card["what"]:
             lines.append(escape(card["what"]))
         lines.append(f'<b>{"Как применить" if job["purpose"] == "tools" else "Чем полезно"}:</b> {escape(card["why"])}')
-        lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.when(job["change"]["event_at"])}'
+        lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
         return "\n\n".join(lines)
 
@@ -194,7 +201,7 @@ class Reader(Bot):
             return self._reply(f"{title}: пока пусто."
                                + (f'\nСледующая подборка – {self.when(state["next_at"])}' if state["next_at"] else ""))
         lines = [f"<b>{title}</b>"]
-        lines += [f'{n}. {anchor(job["card"]["url"], job["card"]["title"])} · {self.when(job["change"]["event_at"])}'
+        lines += [f'{n}. {anchor(job["card"]["url"], job["card"]["title"])} · {self.happened(job)}'
                   for n, job in enumerate(jobs, 1)]
         return self._reply("\n\n".join(lines), {str(n): "open " + job["assessment_id"][:32]
                                                 for n, job in enumerate(jobs, 1)})
@@ -240,7 +247,7 @@ class Reader(Bot):
                      "room": "Подошла по теме, но в подборках не хватило места"}.get(job["stage"], "Не вошла")
             lines.append(f'{stage}, оценка {grade}. {escape(job["reason"])}')
         evidence = sorted(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
-        seen = [f'{self.when(e["published_at"])} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
+        seen = [f'{self.when(e["published_at"], e.get("whole_day"))} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
         lines.append(f"<b>Публикации: {len(evidence)}</b>\n" + "\n".join(seen))
         lines.append(f'Radar увидел: {self.when(job["change"]["first_seen_at"])}')
         buttons = {"Показать, что прислано": "open " + job["merged_into"][:32]} if job.get("merged_into") else None

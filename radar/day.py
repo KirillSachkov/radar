@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 from urllib.parse import urlsplit
 
-from . import open_api
+from . import open_api, pages
 from .archive import Archive, utc
 from .horizon import ROOT, call, job, verify_build, selected
 from .models import Route
@@ -24,10 +24,6 @@ PRICE = dict(model="deepseek-flash (DeepSeek V4.1 Flash)", input=0.3, output=1.2
              ascii=0.3, other=0.6, answer=Route.max_tokens)
 # Feeds that answer from another site of the same owner.
 MOVED = {"developers.openai.com": ["learn.chatgpt.com"], "github.blog": ["blog.github.com"]}
-UNSUPPORTED = {
-    "listing": "страница без ленты, нужен отдельный разбор HTML",
-    "pricing": "следит за ценами на странице, это не новости",
-}
 REASONS = {
     "timeout": "не ответил вовремя", "network": "нет соединения", "host_denied": "переадресует на другой сайт",
     "encoding": "прислал сжатый ответ", "size_limit": "ответ больше допустимого",
@@ -62,8 +58,8 @@ def horizon_config(entry):
 def refusal(entry):
     if entry.get("enabled") is False:
         return "выключен в ai-news-bot"
-    if entry["type"] not in open_api.KINDS and horizon_config(entry) is None:
-        return UNSUPPORTED.get(entry["type"], f"тип {entry['type']} не поддержан")
+    if entry["type"] not in {*open_api.KINDS, *pages.KINDS} and horizon_config(entry) is None:
+        return f"тип {entry['type']} не поддержан"
 
 
 def read(entry, *, run, start, end, fixtures=None):
@@ -71,6 +67,8 @@ def read(entry, *, run, start, end, fixtures=None):
     try:
         if entry["type"] in open_api.KINDS:
             return open_api.collect(entry, **fields)
+        if entry["type"] in pages.KINDS:
+            return pages.collect(entry, **fields)
         return collect(config=horizon_config(entry), **fields)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # One broken answer must not cost the day of the others.

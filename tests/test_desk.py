@@ -73,7 +73,8 @@ class Wire:
         return [payload for method, payload in self.calls if method == "sendMessage"]
 
 
-class DeskTests(unittest.TestCase):
+class Stand(unittest.TestCase):
+    """An archive, a recorded model and a recorded chat."""
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -120,6 +121,8 @@ class DeskTests(unittest.TestCase):
         self.bot.handle(update, at=when)
         return self.wire.calls[-1][1]
 
+
+class DeskTests(Stand):
     def test_a_day_becomes_silent_cards_once_and_repeats_are_joined(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
         self.feed("feed:b", at("08:05"), "Atlas 2 is out", "Beam для голоса")

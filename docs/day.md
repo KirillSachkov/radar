@@ -23,7 +23,7 @@ python3 -m radar.day
 | --- | --- |
 | `rss`, `bsky_user` | [Horizon](sources.md) |
 | `hn_*`, `hf_*`, `github_org`, `github_rising` | [Открытые списки JSON](../radar/open_api.py), один запрос на источник |
-| `listing`, `pricing` | Не поддержаны |
+| `listing`, `pricing`, `telegram_web` | [Страницы без ленты](../radar/pages.py), один запрос на источник |
 
 Источники, выключенные в ai-news-bot, не читаются. Его ограничения `limit` для лент, `ai_only`, `min_votes` и `min_score` не применяются: Radar сохраняет всё, что пришло. Из списков Hugging Face и GitHub берётся то, что создано за эти сутки. Ссылки Google News ведут на статью через Google, который может сначала спросить о cookies. Ленты, которые переехали на другой сайт того же владельца, перечислены в `MOVED` в [day.py](../radar/day.py).
 

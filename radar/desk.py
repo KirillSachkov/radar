@@ -31,6 +31,7 @@ TRIAGE = """Ты разбираешь поток новостей для одн�
 
 Шкала: 9–10 – об этом сегодня говорят все, кто работает с ИИ, или это прямо меняет его работу; 7–8 – точно стоит прислать; 5–6 – по теме, но можно пропустить; 3–4 – слабо; 0–2 – не его тема.
 Суди по сути события, а не по громкости заголовка. Одно событие у разных изданий получает одну оценку: повторы склеят позже.
+Пост Telegram-канала оценивай по событию, о котором он рассказывает. Реклама, розыгрыш, скидка, анонс эфира, личная заметка – 0–2.
 
 Ответ – JSON {"items":[{"n":номер,"s":оценка 0–10,"why":"причина по-русски, до 8 слов"}]}, по одному объекту на каждую запись.""" + TASTE
 
@@ -39,7 +40,7 @@ CHOICE = """Ты редактор личной ленты. Из записей �
 1. Собери записи об одном и том же событии в одну историю, на каком бы языке они ни были. Развитие события в те же сутки – та же история.
 2. Выбери до {limit} историй, от самой важной. Меньше – лучше, чем слабые. Одна история на одно событие, не больше трёх историй об одной компании. Если среди записей есть достойный инструмент или приём, который можно попробовать, возьми хотя бы один.
 3. В «Уже приходило» – то, что читатель получил раньше. Запись о том же событии без важного нового факта в подборку не идёт: внеси её в repeats. Если важный новый факт есть, возьми её и начни заголовок с этого факта.
-4. Для каждой истории назови главную запись: первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор и перепечатка – в последнюю очередь.
+4. Для каждой истории назови главную запись: первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
 5. Для сильных записей, которые не вошли, коротко объясни почему.
 
 Ответ – JSON {{"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","score":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"repeats":[{{"n":номер,"sent":"номер из «Уже приходило», например p3"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
@@ -109,8 +110,14 @@ def score(value):
 
 def line(number, job):
     item = job["item"]
-    text = item["text"] if item["text"][:60] != item["title"][:60] else ""
+    title = item["title"].removesuffix("…")
+    text = item["text"].removeprefix(title)[:400].strip()
     return f'{number}. [{job["source"].partition(":")[2]}] {item["title"]}' + (f" — {text}" if text else "")
+
+
+def behind(job):
+    """Pages to open for a card. A post is read already, its addresses are not."""
+    return job["item"]["links"][:2] if job["item"].get("post") else [job["source_url"]]
 
 
 class Paused(Exception):
@@ -187,29 +194,52 @@ class Desk:
             (self.project, (start - WINDOW).isoformat()[:19]))}
         found = []
         for row in self.db.execute("""
-                SELECT p.id,p.source,p.external_id,p.first_seen_at,max(v.id) AS version,v.content
+                SELECT p.id,p.source,p.external_id,p.first_seen_at,max(v.id) AS version,v.content,
+                    (SELECT details FROM observations WHERE version_id=v.id LIMIT 1) AS details
                 FROM publications p JOIN grants g ON g.source=p.source AND g.project=?
                 JOIN versions v ON v.publication_id=p.id
                 WHERE p.first_seen_at>=? AND p.first_seen_at<=? GROUP BY p.id ORDER BY p.id""",
                 (self.project, utc(start.isoformat()).rstrip("Z"), utc(at))):
             key = digest([self.project, "desk", row["source"], row["external_id"]])
             content = json.loads(row["content"])
-            published = content.get("published_at")
-            title, text = plain(content.get("title"), 300), plain(content.get("text"), 400)
-            if (key in known or not published or not start <= moment(published) <= moment(at)
+            about = json.loads(row["details"] or "{}").get("metadata") or {}
+            if key not in known and "prices" in about:
+                content = self.repriced(row, content, about)
+            published = seen = content.get("published_at")
+            if published and about.get("whole_day"):
+                # Only the day is known. The news is as old as our first look, but not older than the next midnight.
+                seen = min(moment(row["first_seen_at"]), moment(published) + timedelta(days=1)).isoformat()
+            title = plain(content.get("title"), 300)
+            text = plain(content.get("text"), 1500 if about.get("post") else 400)
+            if (key in known or not published or not start <= moment(seen) <= moment(at)
                     or not address(content.get("source_url")) or not (title or text)):
                 continue
             evidence = dict(source=row["source"], source_url=content["source_url"], published_at=utc(published),
-                            version_id=row["version"], publication_id=row["id"], title=title or text[:150])
+                            version_id=row["version"], publication_id=row["id"], title=title or text[:150],
+                            **({"whole_day": True} if about.get("whole_day") else {}))
             change = dict(change_id=key, event_id=key, summary=title or text[:150], subject="",
-                          event_at=utc(published), first_seen_at=utc(row["first_seen_at"]), mode="live", urgent=False,
+                          event_at=utc(seen), first_seen_at=utc(row["first_seen_at"]), mode="live", urgent=False,
                           confirmed=False, reason="", evidence=[evidence])
             found.append(dict(
                 assessment_id=key, project=self.project, profile="desk", purpose="news", revision=self.revision,
                 change_id=key, event_id=key, source=row["source"], source_url=content["source_url"],
                 version_id=row["version"], mode="live", urgent=False, tags=[], calls=[], change=change,
-                item=dict(title=title or text[:150], text=text)))
+                item=dict(title=title or text[:150], text=text, **(
+                    dict(post=True, links=[u for u in content.get("links") or [] if address(u)][:5]) if about.get("post") else {}))))
         return found
+
+    def repriced(self, row, content, about):
+        """A price table is news only against the previous table of the same page."""
+        before = self.db.execute("""
+            SELECT o.details FROM publications p JOIN versions v ON v.publication_id=p.id
+            JOIN observations o ON o.version_id=v.id
+            WHERE p.source=? AND p.id<? ORDER BY p.id DESC LIMIT 1""", (row["source"], row["id"])).fetchone()
+        old = json.loads(before[0])["metadata"].get("prices", {}) if before else {}
+        moved = [f"{plan} {old[plan]} → {price}" for plan, price in about["prices"].items() if old.get(plan, price) != price]
+        if not moved:
+            return dict(content, published_at=None)
+        return dict(content, title=f'{about["product"]} меняет цены в месяц: ' + ", ".join(moved),
+                    text="Публичные тарифы в долларах при помесячной оплате", published_at=utc(row["first_seen_at"]))
 
     def review(self, at, *, now=False):
         """Judge new publications in batches. A few of them wait for company, unless a digest is near."""
@@ -306,14 +336,22 @@ class Desk:
         return dict(stories=stories, repeats=repeats, left=left)
 
     def members(self, story, jobs):
-        """The main publication, then the fullest of the others."""
+        """The main publication, then the fullest of the others, retellings of channels last."""
         found = [jobs[key] for key in [story["main"], *story["also"]] if key in jobs]
-        return [found[0], *sorted(found[1:], key=lambda job: -len(job["item"]["text"]))][:4]
+        return [found[0], *sorted(found[1:], key=lambda job: (bool(job["item"].get("post")), -len(job["item"]["text"])))][:4]
 
     def write(self, story, members, opened, at, calls):
         """A card from up to three pages. The link comes from the pages, never from the model's memory."""
-        pages = [(job, opened[job["source_url"]]) for job in members]
-        pages = [pages[0], *[pair for pair in pages[1:] if pair[1]["text"]]][:3]
+        pages = []
+        for job in members:
+            # An unread main page still gives the words of its feed.
+            found = [(job, page) for url in behind(job)
+                     if (page := opened[url])["text"] or job is members[0] and not job["item"].get("post")]
+            if job["item"].get("post"):
+                # The addresses of a post come before the post: a retelling is the last resort.
+                found.append((job, dict(url=job["source_url"], text=job["item"]["text"], links=job["item"]["links"])))
+            pages += found
+        pages = pages[:3]
         texts = []
         links = list(dict.fromkeys(page["url"] for _, page in pages))
         own = {urlsplit(link).hostname for link in links}
@@ -357,7 +395,7 @@ class Desk:
             cards = progress.setdefault("cards", {})
             waiting = [(story, self.members(story, jobs)) for story in progress["choice"]["stories"]
                        if story["main"] not in cards and story["main"] in jobs]
-            urls = list(dict.fromkeys(job["source_url"] for _, members in waiting for job in members))
+            urls = list(dict.fromkeys(url for _, members in waiting for job in members for url in behind(job)))
             with ThreadPoolExecutor(8) as pool:
                 opened = dict(zip(urls, pool.map(self.read, urls)))
             for story, members in waiting:
