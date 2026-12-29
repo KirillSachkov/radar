@@ -47,7 +47,11 @@ def collect(inputs, job, archive):
     if isinstance(options, dict) and "entry" in options:
         from . import day
         packet = day.read(options["entry"], run=job.run, start=job.start, end=job.end, fixtures=options.get("fixtures"))
-        return {**packet, "source": job.source, "observed_at": job.observed_at, "compact": True}
+        packet = {**packet, "source": job.source, "observed_at": job.observed_at, "compact": True}
+        if options["entry"]["type"] == "telegram_web":
+            from . import pulse
+            pulse.save(archive, packet)
+        return packet
     if isinstance(options, Path):
         packet = rss_packet(source=job.source, run=job.run, start=job.start, end=job.end,
                             url="https://demo.invalid/rss", body=options.read_text(encoding="utf-8"))

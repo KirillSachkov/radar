@@ -49,11 +49,12 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 
 – title: событие целиком, по-русски, до 90 знаков, без кликбейта.
 – what: два-три коротких предложения, до 350 знаков. Кто, что сделал, самые важные числа, кому доступно. Не повторяй заголовок.
-– why: одно предложение до 160 знаков: что с этим сделать или что это меняет для читателя. Для инструмента – какую задачу решает и как быстро попробовать. Конкретно, без «это важно» и «стоит следить».
+– why: одно предложение до 160 знаков: что с этим сделать или что это меняет для читателя. Для инструмента – какую задачу и кому решает. Конкретно, без «это важно» и «стоит следить».
+– try: только для инструмента: как проверить его за несколько минут – первый шаг и по чему понять, что подходит, до 200 знаков. Для новости – пустая строка.
 – link: номер адреса, который ведёт ближе всего к первоисточнику: заявление или документация компании, репозиторий, исследование, статья автора. Нет такого – страница с самыми полными фактами.
 
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Простой русский язык, тире «–», кавычки «ёлочки».
-Ответ – JSON {"title":"","what":"","why":"","link":номер}""" + TASTE
+Ответ – JSON {"title":"","what":"","why":"","try":"","link":номер}""" + TASTE
 
 
 def whole(text):
@@ -162,16 +163,16 @@ class Desk:
         for mark in self.feedback.list(self.project, self.user, at=at)[-60:]:
             job = self.store.get(self.project, mark["assessment_id"])
             if job and mark["action"] in names:
-                marks.append(f'– {names[mark["action"]]}: {job["change"]["summary"]}')
+                marks.append(f'– {names[mark["action"]]}{" (идея поста)" if job["profile"] == "ideas" else ""}: {job["change"]["summary"]}')
         if marks:
             text += "\n\nПоследние отметки читателя, они важнее описания:\n" + "\n".join(marks)
         return text
 
-    def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context=""):
+    def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context="", taste=True):
         """A useless answer is dropped: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
-        reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + self.taste(at),
+        reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + (self.taste(at) if taste else ""),
                                 user_prompt=prompt, stage=stage, at=at, profile="desk", context=f"{context}:{held}")
         value = reply.pop("value", "")
         calls.append(dict(reply, stage=stage))
@@ -211,7 +212,7 @@ class Desk:
                 seen = min(moment(row["first_seen_at"]), moment(published) + timedelta(days=1)).isoformat()
             title = plain(content.get("title"), 300)
             text = plain(content.get("text"), 1500 if about.get("post") else 400)
-            if (key in known or not published or not start <= moment(seen) <= moment(at)
+            if (key in known or about.get("own") or not published or not start <= moment(seen) <= moment(at)
                     or not address(content.get("source_url")) or not (title or text)):
                 continue
             evidence = dict(source=row["source"], source_url=content["source_url"], published_at=utc(published),
@@ -362,7 +363,7 @@ class Desk:
         for job, page in pages:
             texts.append(f'[{job["source"].partition(":")[2]}] {page["url"]}\n{job["item"]["title"]}\n'
                          + (page["text"] or job["item"]["text"]))
-        prompt = (f'Событие: {story["title"]}\nПочему выбрано: {story["why"]}\n\nМатериалы:\n\n' + "\n\n".join(texts)
+        prompt = (f'{"Инструмент" if story.get("kind") == "tools" else "Событие"}: {story["title"]}\nПочему выбрано: {story["why"]}\n\nМатериалы:\n\n' + "\n\n".join(texts)
                   + "\n\nАдреса:\n" + "\n".join(f"{n}. {link}" for n, link in enumerate(links, 1)))
         answer = self._ask(self.editor, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
                            story["main"][:16])
@@ -374,8 +375,9 @@ class Desk:
             # A link of the page is a promise. Take it only when it opens.
             if choice in links[:len({p["url"] for _, p in pages})] or self.read(choice)["text"]:
                 url = choice
-        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300))}
-        return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url)
+        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300))}
+        return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
+                    **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))
 
     def compose(self, slot, at, limit, on_saved=None):
         """Edit the digest of one slot. Every finished stage survives a restart."""

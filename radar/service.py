@@ -14,13 +14,14 @@ from .archive import digest, encode, utc
 from .audience import Audience
 from .bot import Bot
 from .delivery import schedule as current_slot
-from .desk import Desk
+from .desk import GRACE, Desk, Paused
 from .events import moment
 from .horizon import selected
 from .editor import Editor, search_gateway
 from .editor_demo import fixture
 from .models import Models, Route
 from .reader import Reader
+from .pulse import Pulse
 from .monitor import configure, once, emit, serve, timestamp
 from .scheduler import Scheduler, iso
 
@@ -200,12 +201,26 @@ def desk(archive, name, options, folder, **replace):
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
 
 
-def desk_step(editor, bot, at, *, hold=False):
+def desk_step(editor, bot, at, *, hold=False, ideas=2):
     """Review what came and edit the digest when its time has come. A pause also stops the spending on digests."""
     row = bot._settings()
     settings = json.loads(row["settings"])
     slot = None if row["paused"] or hold else current_slot(settings, moment(at).astimezone(bot.zone()))[0]
-    return editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
+    report = editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
+    if editor.idle_until:
+        return report
+    pulse = Pulse(editor)
+    try:
+        report["sorted"] = pulse.sort(at)
+        done = slot and editor.slot(utc(slot.isoformat()))
+        if done and done["state"] == "done" and moment(at) - slot < GRACE:
+            # The first digest of a day brings the ideas for its posts.
+            found = pulse.step(at, slot.date().isoformat(), limit=ideas, on_saved=bot.on_saved)
+            report["ideas"] = found and len(found)
+    except Paused as stop:
+        report["stopped"] = str(stop)
+        editor.rest(at, True)
+    return report
 
 
 WARMUP = 300    # after a start the feeds are read first, then a digest may use up its slot

@@ -26,14 +26,15 @@ def at(clock, day=29):
 class Model:
     """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
     def __init__(self):
-        self.prompts, self.fail, self.garbage = [], None, {}
+        self.prompts, self.fail, self.garbage, self.ideas = [], None, {}, []
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
 
     def __call__(self, route, body):
         system, user = (m["content"] for m in body["messages"])
-        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else "card"
+        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
+            "topics" if "размечаешь посты" in system else "ideas" if "инфоповодов" in system else "card")
         self.prompts.append((stage, system, user))
         if stage in self.garbage:
             return dict(choices=[dict(message=dict(content=self.garbage[stage]), finish_reason="stop")],
@@ -44,6 +45,11 @@ class Model:
         if stage == "triage":
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2,
                                       why="не его тема" if "Рецепт" in t else "по теме") for n, t in lines])
+        elif stage == "topics":
+            answer = dict(items=[dict(n=int(n), topic="инструменты и сервисы" if "инструмент" in t else "происшествия и безопасность",
+                                      form="новость") for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M)])
+        elif stage == "ideas":
+            answer = dict(ideas=self.ideas)
         elif stage == "choice":
             atlas = [int(n) for n, t in lines if "Atlas" in t]
             beam = [int(n) for n, t in lines if "Beam" in t]
@@ -55,8 +61,8 @@ class Model:
                                        title="Вышел Atlas 2", why="касается работы"))
             answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known else [], left=[])
         else:
-            title = re.search(r"Событие: (.*)", user)[1]
-            answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", link=1)
+            title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
+            answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", link=1, **{"try": "Запусти пример."})
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
 
@@ -75,6 +81,8 @@ class Wire:
 
 class Stand(unittest.TestCase):
     """An archive, a recorded model and a recorded chat."""
+    ideas = 0
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -107,7 +115,7 @@ class Stand(unittest.TestCase):
 
     def tick(self, when):
         self.now = when
-        report = service.desk_step(self.desk, self.bot, when)
+        report = service.desk_step(self.desk, self.bot, when, ideas=self.ideas)
         self.bot.tick(at=when)
         return report
 
@@ -134,7 +142,8 @@ class DeskTests(Stand):
         self.assertIn("<b>Вышел Atlas 2</b>", first["text"])
         self.assertIn("&lt;вдвое&gt;", first["text"])
         self.assertIn('href="https://a.example/13">a.example</a> · 29 декабря, 08:00 · ещё публикаций: 1', first["text"])
-        self.assertIn("Как применить", second["text"])
+        self.assertIn("<b>Задача:</b>", second["text"])
+        self.assertIn("<b>Как проверить:</b> Запусти пример.", second["text"])
         self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
         self.restart()
         self.tick(at("10:02"))

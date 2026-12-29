@@ -125,5 +125,6 @@
   {"name": "telegram_denissexy", "type": "telegram_web", "channel": "denissexy"},
   {"name": "telegram_blognot", "type": "telegram_web", "channel": "blognot"},
   {"name": "telegram_soloainews", "type": "telegram_web", "channel": "soloainews"},
-  {"name": "telegram_evgenypantela", "type": "telegram_web", "channel": "EvgenyPantela"}
+  {"name": "telegram_evgenypantela", "type": "telegram_web", "channel": "EvgenyPantela"},
+  {"name": "own_channel", "type": "telegram_web", "channel": "sachkov_blog", "role": "own"}
 ]}

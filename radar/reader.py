@@ -11,14 +11,16 @@ from .bot import Bot
 from .delivery import Rejected
 from .desk import GRACE
 from .events import moment
+from .pulse import Pulse, solid, times
 from .scheduler import Scheduler
 
-MENU = {"Подборка": "current", "Инструменты": "tools", "Не вошло": "archive", "Избранное": "favorites",
+MENU = {"Подборка": "current", "Инструменты": "tools", "Инфоповоды": "ideas", "Каналы": "channels", "Не вошло": "archive", "Избранное": "favorites",
         "Источники": "sources", "Настройки": "settings"}
 MARKS = {"like": "Интересно", "miss": "Мимо", "repeat": "Повтор", "known": "Уже знал", "write": "Напишу пост"}
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
          "known": "Учту: эту новость ты уже знал", "write": "Сохранил в избранное"}
-STAGES = {"triage": "разбор", "choice": "выбор", "card": "карточки"}
+STAGES = {"triage": "разбор", "choice": "выбор", "card": "карточки",
+          "topics": "темы каналов", "ideas": "инфоповоды"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 STATES = {"failure": "не ответил", "blocked": "закрыл доступ", "partial_failure": "ответил не полностью",
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
@@ -94,13 +96,23 @@ class Reader(Bot):
     def card(self, job):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
-        lines = [f'<b>{escape(card["title"])}</b>']
+        idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
+        lines = [("Идея поста\n" if idea else "Инструмент\n" if tool else "") + f'<b>{escape(card["title"])}</b>']
         if card["what"]:
             lines.append(escape(card["what"]))
-        lines.append(f'<b>{"Как применить" if job["purpose"] == "tools" else "Чем полезно"}:</b> {escape(card["why"])}')
+        lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
+        if card.get("try"):
+            lines.append(f'<b>Как проверить:</b> {escape(card["try"])}')
+        if card.get("similar"):
+            lines.append("<b>Похожее заходило</b>\n" + "\n".join(map(self.example, card["similar"])))
         lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
         return "\n\n".join(lines)
+
+    def example(self, post):
+        title = post["title"] if len(post["title"]) <= 80 else post["title"][:80].rpartition(" ")[0] + "…"
+        views = f'{post["views"]:,}'.replace(",", " ")
+        return f'– {anchor(post["url"], title)} · {escape(post["channel"])}, {views} просмотров, {times(post["times"])} к обычному'
 
     def message(self, cards, *, urgent=False, at=None):
         self.require_access()
@@ -176,7 +188,9 @@ class Reader(Bot):
         if action == "page" and args in self.pages:
             words, offset = self.pages[args]
             return self.archived(words, at, offset)
-        if action in ("current", "tools", "favorites"):
+        if action == "channels":
+            return self.channels(at)
+        if action in ("current", "tools", "ideas", "favorites"):
             return self.listing(action, at)
         if action in ("settings", "sources", "schedule", "pause", "resume", "learn", "ignore"):
             if action == "resume":
@@ -191,8 +205,9 @@ class Reader(Bot):
             jobs = [job for key in reversed(keys[-30:]) if (job := self.store.get(self.project, key))]
             title = "Избранное"
         else:
-            jobs = self.jobs(at, 1 if section == "current" else 14, "selected")
-            title = "Подборка за сутки"
+            jobs = [job for job in self.jobs(at, 1 if section == "current" else 14, "selected")
+                    if (job["profile"] == "ideas") == (section == "ideas")]
+            title = "Инфоповоды за две недели" if section == "ideas" else "Подборка за сутки"
             if section == "tools":
                 jobs, title = [job for job in jobs if job["purpose"] == "tools"], "Инструменты за две недели"
         jobs = [job for job in jobs if "card" in job][:10]
@@ -205,6 +220,29 @@ class Reader(Bot):
                   for n, job in enumerate(jobs, 1)]
         return self._reply("\n\n".join(lines), {str(n): "open " + job["assessment_id"][:32]
                                                 for n, job in enumerate(jobs, 1)})
+
+    def channels(self, at):
+        pulse = Pulse(self)
+        posts = pulse.response(at)
+        if not posts:
+            return self._reply("Каналы читаются, но сравнивать пока нечего: нужно хотя бы пять постов канала старше суток.")
+        groups = pulse.topics(posts)
+        since = min(post["published_at"] for post in posts)
+        lines = [f'<b>Что заходит в каналах</b>\nПостов: {len(posts)}, каналов: {len({p["source"] for p in posts})}, '
+                 f'с {self.when(since, True)}. Без рекламы, пост старше суток.',
+                 "×1,0 – обычный отклик своего канала: среднее по просмотрам и реакциям."]
+        for title, chosen in (("Темы", [t for t in groups if solid(t)]), ("Мало данных", [t for t in groups if not solid(t)])):
+            if chosen:
+                lines.append(f"<b>{title}</b>\n" + "\n".join(
+                    f'{times(t["times"])} {t["topic"]} – постов {t["posts"]}, каналов {t["channels"]}' for t in chosen))
+        best, seen = [], set()
+        for post in posts:
+            # One lucky channel must not fill the list.
+            if post["source"] not in seen and post["topic"] != "личное и анонсы":
+                seen.add(post["source"])
+                best.append(post)
+        lines.append("<b>Зашло сильнее всего</b>\n" + "\n".join(map(self.example, best[:8])))
+        return self._reply("\n\n".join(lines))
 
     def archived(self, words, at, offset=0):
         wanted = words.casefold().split()
@@ -259,7 +297,7 @@ class Reader(Bot):
         parts = [f'{STAGES.get(name, name)} {rubles(cost)}' for name, cost in money["stages"].items()]
         if money["limit"] and money["left"] < money["limit"] * .05:
             parts.append("лимит почти исчерпан: сбор идёт, отбор ждёт полуночи")
-        last = self.db.execute("""SELECT slot,state,progress FROM desk_slots WHERE project=? ORDER BY slot DESC LIMIT 1""",
+        last = self.db.execute("""SELECT slot,state,progress FROM desk_slots WHERE project=? AND slot NOT LIKE 'ideas:%' ORDER BY slot DESC LIMIT 1""",
                                (self.project,)).fetchone()
         lines = [f'<b>{"Пауза" if state["paused"] else "Подборки приходят сами"}</b>']
         if state["next_at"] and not state["paused"]:

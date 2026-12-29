@@ -75,7 +75,8 @@ class PageTests(unittest.TestCase):
                         '<a href="https://t.me/atlas_news">канал</a>')
                 + post(2, '#реклама<br/>Курс по нейросетям со скидкой') + post(3, 'Канал закрепил запись', kind="service_message")
                 + post(4, 'Старая запись о чём-то важном', when="2026-12-20T05:00:00+00:00"))
-        item, = read(dict(type="telegram_web", channel="atlas_news"), body)["items"]
+        item, old = read(dict(type="telegram_web", channel="atlas_news"), body)["items"]
+        self.assertEqual(old["external_id"], "4")
         self.assertEqual((item["title"], item["source_url"]), ("Привет! Вышел Atlas 2", "https://t.me/atlas_news/1"))
         self.assertEqual(item["links"], ["https://atlas.example/2?a=1&b=2"])
 

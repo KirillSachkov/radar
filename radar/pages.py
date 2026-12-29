@@ -197,6 +197,18 @@ def prices(entry, tree):
                  time_kind="unknown")]
 
 
+def number(text):
+    """The count at the end of a public counter: 12.3K."""
+    found = re.search(r"(\d+(?:\.\d+)?)([KM]?)\s*$", text or "")
+    return round(float(found[1]) * {"": 1, "K": 1_000, "M": 1_000_000}[found[2]]) if found else None
+
+
+def response(post):
+    views = post.find("tgme_widget_message_views")
+    marks = [number(node.text()) or 0 for node in post.walk() if node.has("tgme_reaction")]
+    return dict(views=number(views.text()) if views else None, reactions=sum(marks))
+
+
 def telegram(entry, tree):
     found, posts, stack = [], [], [tree]
     while stack:
@@ -205,6 +217,9 @@ def telegram(entry, tree):
             posts.append(node)
         else:
             stack.extend(child for child in reversed(node.children) if isinstance(child, Node))
+    name = tree.find("tgme_channel_info_header_title")
+    name = name.text() if name else entry["channel"]
+    own = {"own": True} if entry.get("role") == "own" else {}
     if not any(node.find("js-message_text") for node in posts):
         raise ValueError("Нет страницы канала")
     for node in posts:
@@ -227,7 +242,7 @@ def telegram(entry, tree):
             title += " " + rest.pop(0)
         title = title if len(title) <= 160 else title[:160].rpartition(" ")[0] + "…"
         found.append(item(post.rpartition("/")[2], title, "https://t.me/" + post, utc(stamp), text=text,
-                          links=dict.fromkeys(links), post=True))
+                          links=dict.fromkeys(links), post=True, channel=name, **response(node), **own))
     return found
 
 
@@ -265,6 +280,7 @@ def collect(entry, *, source, run, start, end, fixtures=None):
     for row in found:
         stamp = row["published_at"]
         late = DAY if row["metadata"].get("whole_day") else timedelta()
-        if stamp is None or moment(start) - late <= moment(stamp) <= moment(end):
+        # Older posts of a channel are no news, but they show what its readers respond to.
+        if stamp is None or row["metadata"].get("post") and moment(stamp) <= moment(end) or moment(start) - late <= moment(stamp) <= moment(end):
             packet["items"].append(row)
     return packet

@@ -32,7 +32,7 @@ def replay(archive, latest):
             for row in rows:
                 archive.revoke(row[0], row[1])
     Assessments(archive)
-    for name in ("delivery", "outputs", "desk"):
+    for name in ("delivery", "outputs", "desk", "pulse"):
         db.executescript(Path(__file__).with_name(name+".sql").read_text())
     with db:
         if "api_clients" in old:
