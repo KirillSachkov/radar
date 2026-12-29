@@ -1,0 +1,35 @@
+name: Проверка Horizon
+on:
+  schedule:
+    - cron: "19 4 * * 1"
+  workflow_dispatch:
+concurrency:
+  group: horizon-proposal
+  cancel-in-progress: false
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Предыдущие предложения, включая закрытые
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=all&per_page=100" --jq '.[].head.ref' > "$RUNNER_TEMP/branches"
+      - name: Сравнить в одноразовых контейнерах
+        run: python3 scripts/horizon_update.py --history "$RUNNER_TEMP/branches"
+      - name: Открыть черновик с предложенной версией и отчётом
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for report in .local/proposals/*.json; do
+            if test -f "$report"; then
+              python3 scripts/horizon_update.py --publish "$report"
+            fi
+          done

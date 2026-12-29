@@ -1,0 +1,1011 @@
+{
+  "releases": {
+    "config": {
+      "allow_collect": true,
+      "allow_store": true,
+      "kind": "github",
+      "settings": {
+        "type": "repo_releases",
+        "owner": "demo",
+        "repo": "app"
+      }
+    },
+    "fixtures": [
+      {
+        "status_code": 200,
+        "json": [
+          {
+            "id": 42,
+            "html_url": "https://github.com/demo/app/releases/tag/v2",
+            "published_at": "2026-12-27T12:00:00Z",
+            "author": {
+              "login": "demo"
+            },
+            "body": "Вышло обновление",
+            "tag_name": "v2"
+          },
+          {
+            "id": 41,
+            "html_url": "https://github.com/demo/app/releases/tag/v1",
+            "published_at": "2026-12-27T11:00:00Z",
+            "author": {
+              "login": "demo"
+            },
+            "body": "Вышло обновление",
+            "tag_name": "v1"
+          }
+        ]
+      }
+    ]
+  },
+  "trending": {
+    "config": {
+      "allow_collect": true,
+      "allow_store": true,
+      "kind": "github",
+      "settings": {
+        "type": "trending",
+        "since": "daily",
+        "language": "Python",
+        "spoken_language": "en"
+      }
+    },
+    "fixtures": [
+      {
+        "status_code": 200,
+        "text": "<article class=\"Box-row\"><h2><a href=\"/demo/app\">app</a></h2><span class=\"d-inline-block float-sm-right\">75 stars today</span></article>"
+      }
+    ]
+  },
+  "telegram": {
+    "config": {
+      "kind": "telegram",
+      "allow_collect": true,
+      "allow_store": true,
+      "settings": {
+        "channels": [
+          {
+            "channel": "demochannel",
+            "fetch_limit": 3
+          }
+        ]
+      }
+    },
+    "fixtures": [
+      {
+        "text": "<div class=\"tgme_widget_message\" data-post=\"demochannel/31\"><time datetime=\"2026-12-27T14:00:00Z\"></time><div class=\"tgme_widget_message_text js-message_text\">Пост 31 <a href=\"https://example.org/sign\">Подпись</a> <a href=\"https://example.org/31\">Статья</a></div></div><div class=\"tgme_widget_message\" data-post=\"demochannel/32\"><time datetime=\"2026-12-27T14:00:00Z\"></time><div class=\"tgme_widget_message_text js-message_text\">Пост 32 <a href=\"https://example.org/sign\">Подпись</a> <a href=\"https://example.org/32\">Статья</a></div></div><div class=\"tgme_widget_message\" data-post=\"demochannel/33\"><time datetime=\"2026-12-27T14:00:00Z\"></time><div class=\"tgme_widget_message_text js-message_text\">Пост 33 <a href=\"https://example.org/sign\">Подпись</a> <a href=\"https://example.org/33\">Статья</a></div></div>"
+      }
+    ]
+  },
+  "weekly": {
+    "config": {
+      "kind": "github",
+      "settings": {
+        "type": "trending",
+        "since": "weekly",
+        "language": "Python",
+        "spoken_language": "en"
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "text": "<article class=\"Box-row\"><h2><a href=\"/demo/app\">app</a></h2><span class=\"d-inline-block float-sm-right\">75 stars today</span></article>",
+        "match": [
+          "/trending/python?",
+          "since=weekly",
+          "spoken_language_code=en"
+        ]
+      }
+    ]
+  },
+  "monthly": {
+    "config": {
+      "kind": "github",
+      "settings": {
+        "type": "trending",
+        "since": "monthly",
+        "language": "Python",
+        "spoken_language": "en"
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "text": "<article class=\"Box-row\"><h2><a href=\"/demo/app\">app</a></h2><span class=\"d-inline-block float-sm-right\">75 stars today</span></article>",
+        "match": [
+          "/trending/python?",
+          "since=monthly",
+          "spoken_language_code=en"
+        ]
+      }
+    ]
+  },
+  "events": {
+    "config": {
+      "kind": "github",
+      "settings": {
+        "type": "user_events",
+        "username": "demo"
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": [
+          {
+            "type": "PushEvent",
+            "id": "101",
+            "created_at": "2026-12-27T12:00:00Z",
+            "repo": {
+              "id": 77,
+              "name": "demo/app"
+            },
+            "payload": {
+              "ref": "refs/heads/main",
+              "head": "123"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "hn": {
+    "config": {
+      "kind": "hackernews",
+      "settings": {
+        "fetch_top_stories": 2,
+        "min_score": 4
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": [
+          100,
+          200,
+          300
+        ]
+      },
+      {
+        "json": {
+          "id": 100,
+          "score": 8,
+          "time": 1798372800,
+          "title": "Новость",
+          "url": "https://example.org/article",
+          "kids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        }
+      },
+      {
+        "json": {
+          "id": 200,
+          "score": 2
+        }
+      },
+      {
+        "json": {
+          "id": 1,
+          "text": "Ответ 1",
+          "by": "demo"
+        }
+      },
+      {
+        "json": {
+          "id": 2,
+          "text": "Ответ 2",
+          "by": "demo"
+        }
+      },
+      {
+        "json": {
+          "id": 3,
+          "text": "Ответ 3",
+          "by": "demo"
+        }
+      },
+      {
+        "json": {
+          "id": 4,
+          "text": "Ответ 4",
+          "by": "demo"
+        }
+      },
+      {
+        "json": {
+          "id": 5,
+          "text": "Ответ 5",
+          "by": "demo"
+        }
+      }
+    ]
+  },
+  "subreddit": {
+    "config": {
+      "kind": "reddit",
+      "settings": {
+        "subreddits": [
+          {
+            "subreddit": "demo",
+            "sort": "top",
+            "time_filter": "week",
+            "min_score": 4
+          }
+        ],
+        "fetch_comments": 1
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "text": "<html></html>"
+      },
+      {
+        "json": {
+          "data": {
+            "children": [
+              {
+                "kind": "t3",
+                "data": {
+                  "id": "abc",
+                  "subreddit": "demo",
+                  "title": "Пост",
+                  "score": 5,
+                  "url": "https://example.org/article",
+                  "permalink": "/r/demo/comments/abc/",
+                  "created_utc": 1798372800
+                }
+              },
+              {
+                "kind": "t3",
+                "data": {
+                  "id": "def",
+                  "title": "Пропуск",
+                  "score": 1,
+                  "created_utc": 1797372801
+                }
+              }
+            ]
+          }
+        },
+        "match": [
+          "/top.json",
+          "t=week"
+        ]
+      },
+      {
+        "text": "<html></html>"
+      },
+      {
+        "json": [
+          {},
+          {
+            "data": {
+              "children": [
+                {
+                  "kind": "t1",
+                  "data": {
+                    "body": "Ответ 1",
+                    "score": 1
+                  }
+                },
+                {
+                  "kind": "t1",
+                  "data": {
+                    "body": "Ответ 2",
+                    "score": 2
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "reddit-user": {
+    "config": {
+      "kind": "reddit",
+      "settings": {
+        "users": [
+          {
+            "username": "demo",
+            "sort": "new",
+            "fetch_limit": 2
+          }
+        ],
+        "fetch_comments": 1
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "data": {
+            "children": [
+              {
+                "kind": "t3",
+                "data": {
+                  "id": "abc",
+                  "subreddit": "demo",
+                  "title": "Пост",
+                  "score": 5,
+                  "url": "https://example.org/article",
+                  "permalink": "/r/demo/comments/abc/",
+                  "created_utc": 1798372800
+                }
+              },
+              {
+                "kind": "t3",
+                "data": {
+                  "id": "def",
+                  "title": "Пропуск",
+                  "score": 1,
+                  "created_utc": 1797372801
+                }
+              }
+            ]
+          }
+        },
+        "match": [
+          "/user/demo/submitted.json",
+          "sort=new"
+        ]
+      },
+      {
+        "text": "<html></html>"
+      },
+      {
+        "json": [
+          {},
+          {
+            "data": {
+              "children": [
+                {
+                  "kind": "t1",
+                  "data": {
+                    "body": "Ответ 1",
+                    "score": 1
+                  }
+                },
+                {
+                  "kind": "t1",
+                  "data": {
+                    "body": "Ответ 2",
+                    "score": 2
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "bsky-user": {
+    "config": {
+      "kind": "bluesky",
+      "settings": {
+        "enabled": true,
+        "users": [
+          {
+            "handle": "demo.example",
+            "min_likes": 3,
+            "fetch_limit": 1
+          }
+        ]
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "feed": [
+            {
+              "post": {
+                "uri": "at://did:plc:demo/app.bsky.feed.post/121",
+                "record": {
+                  "createdAt": "2026-12-27T12:00:00Z",
+                  "text": "Пост"
+                },
+                "author": {
+                  "handle": "demo.example"
+                },
+                "likeCount": 1
+              }
+            },
+            {
+              "post": {
+                "uri": "at://did:plc:demo/app.bsky.feed.post/12",
+                "record": {
+                  "createdAt": "2026-12-27T12:00:00Z",
+                  "text": "Пост"
+                },
+                "author": {
+                  "handle": "demo.example"
+                },
+                "likeCount": 5
+              }
+            },
+            {
+              "post": {
+                "uri": "at://did:plc:demo/app.bsky.feed.post/122",
+                "record": {
+                  "createdAt": "2026-12-27T12:00:00Z",
+                  "text": "Пост"
+                },
+                "author": {
+                  "handle": "demo.example"
+                },
+                "likeCount": 5
+              }
+            }
+          ]
+        },
+        "match": [
+          "actor=demo.example",
+          "limit=1"
+        ]
+      }
+    ]
+  },
+  "bsky-search": {
+    "config": {
+      "kind": "bluesky",
+      "settings": {
+        "enabled": true,
+        "keywords": [
+          {
+            "query": "demo",
+            "lang": "ru",
+            "min_likes": 3,
+            "fetch_limit": 1
+          }
+        ]
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "posts": [
+            {
+              "uri": "at://did:plc:demo/app.bsky.feed.post/121",
+              "record": {
+                "createdAt": "2026-12-27T12:00:00Z",
+                "text": "Пост"
+              },
+              "author": {
+                "handle": "demo.example"
+              },
+              "likeCount": 1
+            },
+            {
+              "uri": "at://did:plc:demo/app.bsky.feed.post/12",
+              "record": {
+                "createdAt": "2026-12-27T12:00:00Z",
+                "text": "Пост"
+              },
+              "author": {
+                "handle": "demo.example"
+              },
+              "likeCount": 5
+            },
+            {
+              "uri": "at://did:plc:demo/app.bsky.feed.post/122",
+              "record": {
+                "createdAt": "2026-12-27T12:00:00Z",
+                "text": "Пост"
+              },
+              "author": {
+                "handle": "demo.example"
+              },
+              "likeCount": 5
+            }
+          ]
+        },
+        "match": [
+          "lang=ru",
+          "q=demo"
+        ]
+      }
+    ]
+  },
+  "gdelt": {
+    "config": {
+      "kind": "gdelt",
+      "settings": {
+        "enabled": true,
+        "query": "demo",
+        "language": "english",
+        "timespan": "24h",
+        "max_records": 1
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "articles": [
+            {
+              "title": "News",
+              "domain": "example.org",
+              "url": "https://example.org/article",
+              "seendate": "20261227T110000Z",
+              "language": "English"
+            }
+          ]
+        },
+        "match": [
+          "sourcelang%3Aenglish",
+          "timespan=24h",
+          "maxrecords=1"
+        ]
+      }
+    ]
+  },
+  "google-news": {
+    "config": {
+      "kind": "google_news",
+      "settings": {
+        "enabled": true,
+        "query": "demo",
+        "country": "US",
+        "language": "en",
+        "max_results": 1
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "resolve_original": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><title>Статья</title><link>https://news.google.com/rss/articles/42</link><source url=\"https://example.org\">Газета</source><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>",
+        "match": [
+          "gl=US",
+          "hl=en",
+          "ceid=US%3Aen"
+        ]
+      },
+      {
+        "status_code": 302,
+        "headers": {
+          "location": "https://example.org/article"
+        }
+      },
+      {
+        "text": "<html/>"
+      }
+    ]
+  },
+  "rss": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss"
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">article</guid><title>Статья</title><link>https://example.org/article</link><description>Анонс</description><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+      }
+    ]
+  },
+  "atom": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss"
+      },
+      "allow_collect": true,
+      "allow_store": true
+    },
+    "fixtures": [
+      {
+        "text": "<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><id>urn:demo:3</id><title>Статья</title><link href=\"https://example.org/article\"/><updated>2026-12-27T09:05:00Z</updated><summary>Анонс</summary><content>Весь материал</content></entry></feed>"
+      }
+    ]
+  },
+  "trafilatura": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss",
+        "content_extractor": "trafilatura"
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">article</guid><title>Статья</title><link>https://example.org/article</link><description>Анонс</description><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+      },
+      {
+        "text": "<html><body><article><p>Полный текст новости об инструменте и его применении.</p></article></body></html>"
+      }
+    ]
+  },
+  "firecrawl": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss",
+        "content_extractor": "firecrawl"
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">article</guid><title>Статья</title><link>https://example.org/article</link><description>Анонс</description><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+      },
+      {
+        "json": {
+          "success": true,
+          "data": {
+            "markdown": "Полный текст"
+          }
+        }
+      }
+    ]
+  },
+  "specstream": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss",
+        "content_extractor": "specstream"
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">article</guid><title>Статья</title><link>https://example.org/article</link><description>Анонс</description><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+      },
+      {
+        "json": {
+          "data": {
+            "results": [
+              {
+                "status": "ok",
+                "text": "Полный текст"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "outcrawl": {
+    "config": {
+      "kind": "rss",
+      "settings": {
+        "name": "demo",
+        "url": "https://demo.invalid/rss",
+        "content_extractor": "outcrawl"
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "text": "<rss version=\"2.0\"><channel><item><guid isPermaLink=\"false\">article</guid><title>Статья</title><link>https://example.org/article</link><description>Анонс</description><pubDate>Sun, 27 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>"
+      },
+      {
+        "json": {
+          "markdown": "Полный текст"
+        }
+      }
+    ]
+  },
+  "x-user": {
+    "config": {
+      "kind": "twitter",
+      "settings": {
+        "mode": "apify",
+        "users": [
+          "demo"
+        ],
+        "fetch_reply_text": true,
+        "max_replies_per_tweet": 1,
+        "reply_min_likes": 1
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "data": {
+            "id": "run",
+            "defaultDatasetId": "data"
+          }
+        },
+        "match": [
+          "profiles"
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "status": "SUCCEEDED"
+          }
+        }
+      },
+      {
+        "json": [
+          {
+            "id": "tweet-37",
+            "text": "Новость",
+            "created_at": "2026-12-27T12:00:00Z",
+            "handle": "demo"
+          }
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "id": "run",
+            "defaultDatasetId": "data"
+          }
+        },
+        "match": [
+          "conversation_id:37"
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "status": "SUCCEEDED"
+          }
+        }
+      },
+      {
+        "json": [
+          {
+            "id": "tweet-38",
+            "text": "Ответ",
+            "handle": "reader",
+            "favorite_count": 3
+          },
+          {
+            "id": "tweet-39",
+            "text": "Редкий ответ",
+            "handle": "guest",
+            "favorite_count": 0
+          }
+        ]
+      }
+    ]
+  },
+  "x-search": {
+    "config": {
+      "kind": "twitter",
+      "settings": {
+        "mode": "apify",
+        "keywords": [
+          "demo"
+        ],
+        "fetch_reply_text": true,
+        "max_replies_per_tweet": 1,
+        "reply_min_likes": 1
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "json": {
+          "data": {
+            "id": "run",
+            "defaultDatasetId": "data"
+          }
+        },
+        "match": [
+          "search"
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "status": "SUCCEEDED"
+          }
+        }
+      },
+      {
+        "json": [
+          {
+            "id": "tweet-37",
+            "text": "Новость",
+            "created_at": "2026-12-27T12:00:00Z",
+            "handle": "demo"
+          }
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "id": "run",
+            "defaultDatasetId": "data"
+          }
+        },
+        "match": [
+          "conversation_id:37"
+        ]
+      },
+      {
+        "json": {
+          "data": {
+            "status": "SUCCEEDED"
+          }
+        }
+      },
+      {
+        "json": [
+          {
+            "id": "tweet-38",
+            "text": "Ответ",
+            "handle": "reader",
+            "favorite_count": 3
+          },
+          {
+            "id": "tweet-39",
+            "text": "Редкий ответ",
+            "handle": "guest",
+            "favorite_count": 0
+          }
+        ]
+      }
+    ]
+  },
+  "x-browser": {
+    "config": {
+      "kind": "twitter",
+      "settings": {
+        "mode": "playwright",
+        "users": [
+          "demo"
+        ],
+        "fetch_limit": 2
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "allow_processor": true,
+      "gateway": "https://gateway.invalid/v1/collect"
+    },
+    "fixtures": [
+      {
+        "json": [
+          {
+            "tweet_id": "37",
+            "text": "Новость",
+            "datetime": "2026-12-27T12:00:00Z"
+          }
+        ]
+      }
+    ]
+  },
+  "openbb-news": {
+    "config": {
+      "kind": "openbb",
+      "settings": {
+        "watchlists": [
+          {
+            "name": "demo",
+            "symbols": [
+              "DEMO"
+            ],
+            "fetch_limit": 2,
+            "provider": "yfinance"
+          }
+        ]
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "gateway": "https://gateway.invalid/v1/collect",
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "json": [
+          {
+            "title": "News",
+            "url": "https://example.org/article",
+            "date": "2026-12-27T12:00:00Z",
+            "symbols": "DEMO",
+            "body": "Обновление"
+          }
+        ],
+        "match": [
+          "news.company",
+          "yfinance",
+          "DEMO"
+        ]
+      }
+    ]
+  },
+  "openbb-filings": {
+    "config": {
+      "kind": "openbb",
+      "settings": {
+        "watchlists": [
+          {
+            "name": "demo",
+            "symbols": [
+              "DEMO"
+            ],
+            "fetch_limit": 2,
+            "provider": "yfinance"
+          }
+        ],
+        "fetch_filings": true
+      },
+      "allow_collect": true,
+      "allow_store": true,
+      "gateway": "https://gateway.invalid/v1/collect",
+      "allow_processor": true
+    },
+    "fixtures": [
+      {
+        "json": [
+          {
+            "title": "News",
+            "url": "https://example.org/article",
+            "date": "2026-12-27T12:00:00Z",
+            "symbols": "DEMO",
+            "body": "Обновление"
+          }
+        ],
+        "match": [
+          "news.company",
+          "yfinance",
+          "DEMO"
+        ]
+      },
+      {
+        "json": [
+          {
+            "report_url": "https://example.org/doc",
+            "filing_date": "2026-12-27",
+            "report_type": "10-K"
+          }
+        ],
+        "match": [
+          "filings",
+          "sec",
+          "DEMO"
+        ]
+      }
+    ]
+  }
+}

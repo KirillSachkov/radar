@@ -8,7 +8,7 @@ Use `pipeline` for the order of work. These settings take priority in Radar.
 | After the merge | Nothing yet: [no application is deployed](#release) |
 | Delivery | PR into `main`. See [merge checks](pipeline.json) |
 | Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main`, for the implementers of a spec `~/Worktrees/radar/<ticket>`. Preserve other writers' work |
-| Checks | `python3 scripts/check.py` (offline, under a second) and `git diff --check origin/main...HEAD` after the task commit |
+| Checks | Prepare [Horizon](verify.md) once, then `python3 scripts/check.py` (offline) and `git diff --check origin/main...HEAD` after the task commit |
 | CI | [project-check](../../.github/workflows/check.yml) on push and pull_request. Require green on the latest PR revision and verify main after merge |
 | Verification | `verify-app` with [the local procedure](verify.md) |
 | Tests | [Testing strategy](testing.md). Product acceptance cases live in [the plan](../verification.md) |

@@ -1,0 +1,3 @@
+[
+  {"source": "github:atlas", "interval": 600, "overlap": 120, "input": "atlas.json#release"}
+]

@@ -1,0 +1,15 @@
+{
+  "release": {
+    "config": {
+      "kind": "github",
+      "allow_collect": true,
+      "allow_store": true,
+      "settings": {"type": "repo_releases", "owner": "example", "repo": "Atlas"}
+    },
+    "fixtures": [{"status_code": 200, "json": [{
+      "id": 42, "html_url": "https://github.com/example/Atlas/releases/tag/v2",
+      "published_at": "2026-12-28T09:02:00Z", "author": {"login": "example"},
+      "body": "Поиск повторов в одной ленте. Вход по приглашению.", "tag_name": "v2"
+    }]}]
+  }
+}

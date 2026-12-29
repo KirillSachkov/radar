@@ -1,0 +1,16 @@
+[
+  {
+    "source": "rss:demo",
+    "interval": 600,
+    "overlap": 120,
+    "attempts": 3,
+    "feed": "feed-1.xml"
+  },
+  {
+    "source": "rss:other",
+    "interval": 120,
+    "overlap": 60,
+    "attempts": 2,
+    "feed": "feed-2.xml"
+  }
+]
