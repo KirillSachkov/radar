@@ -793,7 +793,7 @@ class Desk:
                 e for other in also for e in other["change"]["evidence"]])
             self.store.depend(job, [other["version_id"] for other in also])
             voices = self.buzz.look(at).about([job.get("event")], {one["assessment_id"] for one in [job, *also]},
-                                               began(job) if card.get("before") else None)
+                                               began(job) if card.get("before") else None, others={card.get("before")} - {None})
             if loud(voices):
                 card["buzz"] = voices
             self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at, score=story["score"],

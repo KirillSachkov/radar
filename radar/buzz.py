@@ -74,8 +74,32 @@ def told(found):
 
 
 def began(job):
-    """The first publication of a story that became a card."""
-    return min((e["published_at"] for e in job["change"]["evidence"]), key=moment)
+    """The first publication of a story that became a card. Where only the day is known, our first look at it."""
+    return min([job["change"]["event_at"], *(e["published_at"] for e in job["change"]["evidence"] if not e.get("whole_day"))], key=moment)
+
+
+def parts(jobs):
+    """What of the noise belongs to each card, when some of them continue others: arguments for `View.about`."""
+    before = {job["assessment_id"]: job["card"].get("before") for job in jobs}
+
+    def first(key):
+        seen = set()
+        while before.get(key) and key not in seen:
+            seen.add(key)
+            key = before[key]
+        return key
+    chains = defaultdict(list)
+    for job in jobs:
+        key = job["assessment_id"]
+        chains[first(key)].append((bool(before[key]), moment(began(job)), key))
+    found = {}
+    for root, chain in chains.items():
+        chain.sort()
+        for n, (later, start, key) in enumerate(chain):
+            found[key] = dict(after=start.isoformat() if later else None,
+                              until=chain[n+1][1].isoformat() if n + 1 < len(chain) else None,
+                              others={root, *(part[2] for part in chain)} - {key})
+    return found
 
 
 def allowed(db, project, found):
@@ -130,15 +154,16 @@ class View:
         weight = lambda words: sum(log(1 + (self.total or 1) / self.often.get(word, 1)) for word in words)
         return 2 * weight(one & other) / (weight(one) + weight(other)) >= SAME
 
-    def about(self, events, stories=(), after=None, until=None):
+    def about(self, events, stories=(), after=None, until=None, others=()):
         """Channels that wrote about any of these events or were joined with these stories by the editor.
 
-        A story and its continuation often have one key, so by the key a post belongs to the part it followed."""
+        A story and its continuation often have one key, so by the key a post belongs to the part it followed,
+        unless the editor joined it with one of the other parts."""
         best, names = defaultdict(float), {}
         for post in self.posts:
             timely = (not after or moment(post["at"]) >= moment(after)) and (not until or moment(post["at"]) < moment(until))
             if (post["assessment_id"] in stories or post["story"] in stories
-                    or timely and any(self.alike(post["event"], event) for event in events if event)):
+                    or timely and post["story"] not in others and any(self.alike(post["event"], event) for event in events if event)):
                 names.setdefault(post["source"], post["channel"])
                 best[post["source"]] = max(best[post["source"]], post["times"])
         top = max(best, key=best.get, default=None)

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import utc
 from .bot import Bot
-from .buzz import Buzz, allowed, began, loud, told
+from .buzz import Buzz, allowed, loud, parts, told
 from .delivery import Later, Rejected
 from .events import moment
 from .pulse import Pulse, solid, times
@@ -86,13 +86,10 @@ class Reader(Bot):
                                   AND message_id>0 AND attempted>=? ORDER BY id""",
                                (*self.scope, moment(at).timestamp() - HEARD)).fetchall()
         jobs = [(row, job) for row in rows for job in self._cards(row["id"])[:1] if job["profile"] == "desk" and "card" in job]
-        follow = {}
-        for _, job in jobs:
-            if before := job["card"].get("before"):
-                follow[before] = min(follow.get(before, began(job)), began(job), key=moment)
+        bounds = parts([job for _, job in jobs])
         for row, job in jobs:
             key, card = job["assessment_id"], job["card"]
-            voices = view.about([job.get("event")], {key}, began(job) if card.get("before") else None, follow.get(key))
+            voices = view.about([job.get("event")], {key}, **bounds[key])
             known = allowed(self.db, self.project, card["buzz"])["channels"] if card.get("buzz") else ()
             if not loud(voices) or len(voices["channels"]) <= len(known):
                 continue

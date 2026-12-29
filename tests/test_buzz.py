@@ -109,6 +109,20 @@ class BuzzTests(test_pulse.PulseTests):
         self.assertIn("пишут 3 канала", edits[0][1])
         self.assertIn("пишут 4 канала", edits[1][1])
 
+    def test_every_part_of_a_chain_has_its_own_posts(self):
+        def card(key, clock, before=None, whole_day=False):
+            seen = dict(published_at=at("00:00"), whole_day=True) if whole_day else dict(published_at=at(clock))
+            return dict(assessment_id=key, card=dict(before=before) if before else {}, change=dict(event_at=at(clock), evidence=[seen]))
+        bounds = buzz.parts([card("one", "12:00"), card("two", "13:00", "one", True), card("three", "14:00", "one")])
+        view = object.__new__(buzz.View)
+        view.alike = lambda one, other: one == other
+        view.posts = [dict(assessment_id=name, source=name, channel=name, event="atlas-2", story=story, at=at(clock), times=1)
+                      for name, clock, story in (("a", "12:20", None), ("b", "13:00", None), ("late", "13:30", "one"),
+                                                 ("early", "12:30", "two"), ("c", "14:10", None))]
+        self.assertEqual({key: sorted(view.about(["atlas-2"], {key}, **bound)["channels"]) for key, bound in bounds.items()},
+                         dict(one=["a", "late"], two=["b", "early"], three=["c"]))
+        self.assertEqual(buzz.parts([card("two", "13:00", "gone")])["two"]["others"], {"gone"})
+
     def test_a_card_offers_a_post_or_a_video_only_when_there_is_an_occasion(self):
         for page, line in ((dict(angle={"for": "video", "text": "Собрать одно <приложение> в обеих"}), "<b>Для видео:</b> Собрать одно &lt;приложение&gt; в обеих"),
                            (dict(angle={"for": "post", "text": "Стоит ли переходить сегодня?"}), "<b>Для поста:</b> Стоит ли переходить сегодня?"),
