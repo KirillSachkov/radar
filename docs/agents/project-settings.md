@@ -29,9 +29,9 @@ Full here even in a draft: source credentials, access of one project to the data
 
 ## Release
 
-Two services on the owner's server beside ai-news-bot: `radar-collect` (feeds, models, digests) and `radar-bot` (the chat). The server is the one of "AI News Bot" in Home `wiki/places.md`. Code is in `/opt/radar/releases/<sha>`, `current` points at the running one, data in `/var/lib/radar`, keys in `/etc/radar/collect.env` (`AITUNNEL_API_KEY`, `RADAR_OWNER`) and `/etc/radar/bot.env` (`RADAR_BOT_TOKEN`, `RADAR_OWNER`). The values are in the owner's vault: `services/ai-news-aitunnel`, `services/radar-telegram-bot`.
+Two services on the owner's server beside ai-news-bot: `radar-collect` (feeds, models, the stream) and `radar-bot` (the chat). The server is the one of "AI News Bot" in Home `wiki/places.md`. Code is in `/opt/radar/releases/<sha>`, `current` points at the running one, data in `/var/lib/radar`, keys in `/etc/radar/collect.env` (`AITUNNEL_API_KEY`, `RADAR_OWNER`) and `/etc/radar/bot.env` (`RADAR_BOT_TOKEN`, `RADAR_OWNER`). The values are in the owner's vault: `services/ai-news-aitunnel`, `services/radar-telegram-bot`.
 
-- **Start:** `scripts/deploy.sh root@<server> <commit>`. It makes a backup, applies the rights and limits of `config/`, switches and restarts. A digest interrupted halfway goes on by itself.
+- **Start:** `scripts/deploy.sh root@<server> <commit>`. It makes a backup, applies the rights and limits of `config/`, switches and restarts. A round interrupted halfway goes on by itself.
 - **Version:** `readlink /opt/radar/current`. Then `systemctl is-active radar-collect radar-bot` and `journalctl -u radar-collect -n 30`: no `desk_error`.
 - **Way back:** `scripts/deploy.sh root@<server> rollback`. The database stays: tables are only added.
 - **Data:** a daily copy in `/var/lib/radar/backup`, the last five are kept, and one more before each release. [Restore](../operations.md) into a new file.

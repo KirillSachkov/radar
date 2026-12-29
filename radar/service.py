@@ -47,7 +47,7 @@ def expand(settings, folder):
         if "feeds" not in options:
             continue
         entries = [e for e in read(folder / options["feeds"])["sources"] if not day.refusal(e)]
-        urls = sorted({r["url"] for stage in ("reader", "editor", "writer") for r in options["desk"][stage]})
+        urls = sorted({r["url"] for stage in ("reader", "editor") for r in options["desk"][stage]})
         options["entries"] = {"feed:" + e["name"]: e for e in entries}
         if len(options["entries"]) != len(entries):
             raise ValueError("Имена источников повторяются")
@@ -199,7 +199,6 @@ def desk(archive, name, options, folder, **replace):
         return Models(archive, text=routes)
 
     return Desk(archive, name, options["recipient"], reader=models("reader"), editor=models("editor"),
-                writer=models("writer"),
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
 
 

@@ -302,7 +302,7 @@ class StreamTests(Stand):
             return Models(self.archive, text=[Route(URL, name, "k", 1, 1, keep=keep) for name, keep in names], transport=self.model,
                           clock=lambda: datetime.fromisoformat(self.now).timestamp())
         self.models.budgets(10**12, {PROJECT: 10**12}, daily=10_000_000)
-        self.desk.writer = models(("strong", 5_000_000), ("cheap", 0))
+        self.desk.editor = models(("strong", 5_000_000), ("cheap", 0))
         for hour in (8, 9):
             self.feed("feed:a", at(f"{hour:02}:00"), f"Beam {'я' * hour}")
             self.tick(at(f"{hour:02}:02"))

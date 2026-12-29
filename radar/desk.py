@@ -68,7 +68,7 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 – known: сверь материалы с «Уже приходило». Карточка о том же событии есть – её номер, например "p3", иначе null. Другой заголовок, реакция и подробности – то же событие. Похожая тема или та же компания – ещё не то же событие.
 – fresh: только вместе с known – что случилось после той карточки и чего в ней нет, одним предложением. Нового нет – null.
 
-Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Простой русский язык, тире «–», кавычки «ёлочки».
+Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Обращайся к читателю на «ты». Простой русский язык, тире «–», кавычки «ёлочки».
 Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера]}""" + TASTE
 
 
@@ -195,11 +195,10 @@ class Paused(Exception):
 
 
 class Desk:
-    def __init__(self, archive, project, user, *, reader, editor, interests, writer=None, read=article.read):
+    def __init__(self, archive, project, user, *, reader, editor, interests, read=article.read):
         self.archive, self.db = archive, archive.db
         self.project, self.user = project, str(user)
-        # Models of the first reading, of the choice and of the cards
-        self.reader, self.editor, self.writer = reader, editor, writer or editor
+        self.reader, self.editor = reader, editor      # Models of the first reading and of the editor
         self.interests = interests
         self.read = read
         self.store = Assessments(archive)
@@ -485,7 +484,7 @@ class Desk:
                   + "\n\nАдреса:\n" + "\n".join(f"{n}. {link}" for n, link in enumerate(links, 1))
                   + prior(past, near(members, past) | {n for n, job in enumerate(past, 1) if job["assessment_id"] == story.get("before")},
                           at, titles=False))
-        answer = self._ask(self.writer, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
+        answer = self._ask(self.editor, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
                            story["main"][:16])
         if not answer:
             raise Paused("invalid")

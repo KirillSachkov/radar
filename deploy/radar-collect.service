@@ -1,5 +1,5 @@
 [Unit]
-Description=Radar: collects news and edits the digests
+Description=Radar: collects news and sends each story at once
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0
