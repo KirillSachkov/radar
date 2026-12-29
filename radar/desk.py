@@ -31,6 +31,8 @@ BACKLOG = timedelta(hours=3)   # how old news may be when the stream or a source
 MEMORY = timedelta(days=30)    # a story known this long does not come again
 RECENT = timedelta(days=3)     # an older event is no news, and the titles of such cards are always shown
 NEAR = 8                       # sent cards most like a candidate, shown with their text
+LATEST = 10                    # marks of the reader every question shows
+ALIKE = 3                      # older marks most like each candidate, shown besides them
 ATTEMPTS = 4
 GROUP = 2           # useless answers about a group before its candidates are weighed one by one
 STRIKES = 5         # failures on one news, each right after a useful answer about another, before it is given up
@@ -157,14 +159,19 @@ def words(text):
 
 def near(jobs, past):
     """Numbers of the sent cards most like each candidate. A month of cards does not fit into every question."""
-    texts = [words(" ".join([job["card"]["title"], job["card"].get("what", ""), *(e["title"] for e in job["change"]["evidence"])]))
-             for job in past]
+    return alike(jobs, [" ".join([job["card"]["title"], job["card"].get("what", ""), *(e["title"] for e in job["change"]["evidence"])])
+                        for job in past], NEAR)
+
+
+def alike(jobs, texts, limit):
+    """Numbers of the texts most like each candidate. A rare common word weighs more than a frequent one."""
+    texts = [words(text) for text in texts]
     often = Counter(word for text in texts for word in text)
     found = set()
     for job in jobs:
         own = words(job["item"]["title"] + " " + job["item"]["text"][:600])
-        weights = [(sum(log(1 + len(past) / often[word]) for word in own & text), n) for n, text in enumerate(texts, 1)]
-        found.update(n for weight, n in sorted(weights, reverse=True)[:NEAR] if weight)
+        weights = [(sum(log(1 + len(texts) / often[word]) for word in own & text), n) for n, text in enumerate(texts, 1)]
+        found.update(n for weight, n in sorted(weights, reverse=True)[:limit] if weight)
     return found
 
 
@@ -231,20 +238,26 @@ class Desk:
         self.db.execute("UPDATE assessments SET status=?,at=?,snapshot=? WHERE assessment_id=?",
                         (job["status"], job["at"].rstrip("Z"), encode(job), job["assessment_id"]))
 
-    def taste(self, at):
-        """The profile and the latest marks. A mark on the card is a stronger word than the profile."""
+    def taste(self, at, jobs):
+        """The profile, the latest marks and the older ones about something similar: every mark counts, but they do not
+        all fit into every question. A mark on the card is a stronger word than the profile."""
         text, self.marks = "\n\n" + self.interests.strip(), []
         if not self.feedback.learning(self.project, self.user, at=at):
             return text
         names = dict(like="интересно", write="напишет пост", save="сохранил", miss="мимо",
                      known="уже знал", repeat="повтор", late="старое")
-        for mark in self.feedback.list(self.project, self.user, at=at)[-60:]:
+        marks, texts = [], []
+        for mark in self.feedback.list(self.project, self.user, at=at):
             job = self.store.get(self.project, mark["assessment_id"])
             if job and mark["action"] in names:
-                self.marks.append(dict(mark=names[mark["action"]] + (", идея поста" if job["profile"] == "ideas" else ""),
-                                       title=job["change"]["summary"]))
+                marks.append(dict(mark=names[mark["action"]] + (", идея поста" if job["profile"] == "ideas" else ""),
+                                  title=job["change"]["summary"]))
+                texts.append(" ".join([job["change"]["summary"], *(e["title"] for e in job["change"]["evidence"])]))
+        old = len(marks) - LATEST
+        shown = alike(jobs, texts[:old], ALIKE) if old > 0 else ()
+        self.marks = [mark for n, mark in enumerate(marks, 1) if n > old or n in shown]
         if self.marks:
-            text += ("\n\nПоследние отметки читателя, они важнее описания:\n"
+            text += ("\n\nОтметки читателя, последние и о похожем, они важнее описания:\n"
                      + "\n".join(f'm{n}. {mark["mark"]}: {mark["title"]}' for n, mark in enumerate(self.marks, 1))
                      + '\nЕсли отметка изменила твоё решение о записи, добавь в объект этой записи её номер: "mark":"m2". '
                        'Не изменила – ничего не добавляй.')
@@ -261,7 +274,7 @@ class Desk:
         """A useless answer is dropped: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
-        reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + (self.taste(at) if taste else ""),
+        reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + (self.taste(at, jobs) if taste else ""),
                                 user_prompt=prompt, stage=stage, at=at, profile="desk", context=f"{context}:{held}")
         value = reply.pop("value", "")
         calls.append(dict(reply, stage=stage))
@@ -436,11 +449,12 @@ class Desk:
                             (encode(progress), state, self.project, slot))
 
     def sent(self, at):
-        """What the reader has already received, oldest first."""
+        """What the reader has already received, also from the previous bot, oldest first."""
         if self.lines is None:
             self.lines = [job for job in self.since(self.begin(at), MEMORY, "rejected") if job.get("stage") == "line" and "card" in job]
         start = moment(at) - MEMORY
-        return sorted([job for job in self.lines if start <= moment(job["at"]) <= moment(at)] + self.since(at, MEMORY, "selected"),
+        return sorted([job for job in self.lines if start <= moment(job["at"]) <= moment(at)]
+                      + self.since(at, MEMORY, "selected") + self.since(at, MEMORY, "carried"),
                       key=lambda job: job["at"])
 
     @staticmethod

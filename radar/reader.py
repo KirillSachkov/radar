@@ -425,7 +425,7 @@ class Reader(Bot):
     def archived(self, words, at, offset=0):
         wanted = words.casefold().split()
         jobs = []
-        for job in self.jobs(at, 14 if wanted else 1, "rejected", "pending", *(["selected"] if wanted else [])):
+        for job in self.jobs(at, 14 if wanted else 1, "rejected", "pending", *(["selected", "carried"] if wanted else [])):
             text = " ".join([job["change"]["summary"], job.get("item", {}).get("title", ""), job["source"]]).casefold()
             if all(word in text for word in wanted) and (wanted or job["stage"] != "repeat"):
                 jobs.append(job)
@@ -436,7 +436,7 @@ class Reader(Bot):
         lines, buttons = [head], {}
         for n, job in enumerate(jobs[offset:offset+PAGE], offset+1):
             grade = "без оценки" if job["score"] is None else f'{job["score"]:g} из 10'
-            state = {"selected": "пришла. ", "pending": "проверяется. "}.get(job["status"], "")
+            state = {"selected": "пришла. ", "carried": "прислал прежний бот. ", "pending": "проверяется. "}.get(job["status"], "")
             lines.append(f'{n}. {anchor(job["source_url"], job["change"]["summary"][:120])}\n'
                          f'{grade}: {state}{escape(job["reason"] or "")}')
             buttons[str(n)] = "why " + job["assessment_id"][:32]
@@ -456,6 +456,8 @@ class Reader(Bot):
         grade = "без оценки" if job["score"] is None else f'{job["score"]:g} из 10'
         if job["status"] == "selected":
             lines.append(f'Пришла, оценка {grade}. {escape(job["reason"])}')
+        elif job["status"] == "carried":
+            lines.append(f'Прислал прежний бот {self.when(job["at"])}, его оценка {grade}. {escape(job["reason"])}')
         elif job["status"] == "pending":
             lines.append(f'Редактор ещё проверяет её, оценка {grade}. {escape(job["reason"])}')
         else:
