@@ -254,7 +254,7 @@ class Pulse:
                 assessment_id=key, project=self.project, profile="ideas", purpose="telegram", revision=self.desk.revision,
                 change_id=key, event_id=key, source=event["source"], source_url=event["source_url"], stage="idea",
                 version_id=event["version_id"], mode="live", urgent=False, tags=[], calls=[], change=change, cost=cost,
-                item=event["item"], status="selected", at=at, cutoff=at, reason=idea["angle"],
+                item=event["item"], noticed_at=event["change"]["first_seen_at"], status="selected", at=at, cutoff=at, reason=idea["angle"],
                 score=event["score"] if idea["score"] is None else idea["score"],
                 card=dict(title=idea["title"], what=idea["fact"], why=idea["angle"], url=url, similar=idea["similar"])))
         with self.db:

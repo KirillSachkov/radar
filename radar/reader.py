@@ -287,7 +287,7 @@ class Reader(Bot):
         evidence = sorted(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
         seen = [f'{self.when(e["published_at"], e.get("whole_day"))} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
         lines.append(f"<b>Публикации: {len(evidence)}</b>\n" + "\n".join(seen))
-        lines.append(f'Radar увидел: {self.when(job["change"]["first_seen_at"])}')
+        lines.append(f'Radar увидел: {self.when(job.get("noticed_at") or job["change"]["first_seen_at"])}')
         buttons = {"Показать, что прислано": "open " + job["merged_into"][:32]} if job.get("merged_into") else None
         return self._reply("\n\n".join(lines), buttons)
 
