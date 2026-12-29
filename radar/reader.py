@@ -366,6 +366,8 @@ class Reader(Bot):
             done = json.loads(last["progress"])
             note = {"done": f'карточек {done.get("cards", 0)} из {done.get("considered", 0)} кандидатов',
                     "failed": "не собралась, модель не ответила"}.get(last["state"], "собирается")
+            if last["state"] != "done" and done.get("stopped") == "budget":
+                note = "дневной лимит на модели исчерпан"
             lines.append(f'Последняя – {self.when(last["slot"])}: {note}')
         lines += [f'Расписание: {", ".join(state["slots"])}, до {state["digest_limit"]} новостей за раз',
                   f'Тишина: {"–".join(state["quiet"]) if len(set(state["quiet"])) > 1 else "нет"}', f'Срочных: до {state["urgent_limit"]} в день', spent + (f' ({", ".join(parts)})' if parts else "")]

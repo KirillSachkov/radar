@@ -323,6 +323,29 @@ class DeskTests(Stand):
                 card = self.desk.write(story, [job], {page: self.pages[page]}, at("09:01"), [])
             self.assertEqual(card["url"], expected)
 
+    def test_a_detail_of_a_known_story_waits_and_a_strong_fact_does_not(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        def answer(number, score):
+            return json.dumps(dict(stories=[dict(main=number, also=[], kind="news", score=score, title="Atlas: новое", why="", sent="p1")]))
+        self.feed("feed:b", at("11:00"), "Atlas в подробностях")
+        self.model.garbage["choice"] = answer(1, 7)
+        self.tick(at("18:01"))
+        self.assertEqual(len(self.wire.sent()), 1)
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive подробностях", at("18:02"))["text"])
+        self.feed("feed:b", at("19:00"), "Atlas стал платным")
+        self.model.garbage["choice"] = answer(1, 9)
+        self.tick(at("10:00", 30))
+        self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
+
+    def test_settings_say_that_the_digest_waits_for_money(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("09:00"))
+        self.models.budgets(10**12, {PROJECT: 10**12}, daily=1)
+        self.tick(at("10:01"))
+        self.assertEqual(self.wire.sent(), [])
+        self.assertIn("10:00: дневной лимит на модели исчерпан", self.command("/settings", at("10:02"))["text"])
+
 
 class ArticleTests(unittest.TestCase):
     def test_a_redirect_into_the_private_network_is_not_followed(self):
@@ -347,20 +370,6 @@ class ArticleTests(unittest.TestCase):
         self.assertEqual(page["text"], "Кратко\nКомпания открыла доступ к новой модели для всех.")
         self.assertEqual(page["links"], ["https://vendor.example/post"])
 
-    def test_a_detail_of_a_known_story_waits_and_a_strong_fact_does_not(self):
-        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
-        self.tick(at("10:00"))
-        def answer(number, score):
-            return json.dumps(dict(stories=[dict(main=number, also=[], kind="news", score=score, title="Atlas: новое", why="", sent="p1")]))
-        self.feed("feed:b", at("11:00"), "Atlas в подробностях")
-        self.model.garbage["choice"] = answer(1, 7)
-        self.tick(at("18:01"))
-        self.assertEqual(len(self.wire.sent()), 1)
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive подробностях", at("18:02"))["text"])
-        self.feed("feed:b", at("19:00"), "Atlas стал платным")
-        self.model.garbage["choice"] = answer(1, 9)
-        self.tick(at("10:00", 30))
-        self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
 
 
 class InstallationTests(unittest.TestCase):
