@@ -29,6 +29,21 @@ class UrgentTests(Stand):
             self.tick(at(clock))
         self.assertEqual((len(self.wire.sent()), self.stages("urgent")), (1, 1))
 
+    def test_a_story_the_reader_knows_is_not_urgent_again(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        self.assertEqual(len(self.wire.sent()), 1)
+        known = self.stages("card")
+        for hour, title, answer in ((14, "Другой Atlas снова", dict(main=1, sent="p1")),     # named by the model
+                                    (15, "Снова Atlas 2", dict(main=2, sent=None)),          # the address is the same
+                                    (16, "Совсем новый Atlas", dict(main=3, score=6))):      # not pressing enough
+            self.model.urgent = {**self.story, "also": [], **answer}
+            self.feed("feed:a", at(f"{hour}:00"), title)
+            self.tick(at(f"{hour}:12"))
+            self.tick(at(f"{hour}:24"))
+        self.assertEqual((len(self.wire.sent()), self.stages("urgent"), self.stages("card")), (1, 3, known))
+        self.assertIn("(та же ссылка, что p1)", next(user for stage, _, user in reversed(self.model.prompts) if stage == "urgent"))
+
     def test_ordinary_news_waits_and_questions_are_limited(self):
         for hour in range(0, 24):
             self.feed("feed:a", at(f"{hour:02}:00"), f"Вышел Atlas {hour}")
