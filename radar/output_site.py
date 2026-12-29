@@ -39,13 +39,13 @@ footer{border:0;font-size:.92rem;padding-bottom:0}
 """
 
 
-def page(lang, title, navigation, content):
+def page(lang, title, navigation, content, *, style=""):
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
-<title>{title} · Radar</title><style>{STYLE}</style></head>
+<title>{title} · Radar</title><style>{STYLE}{style}</style></head>
 <body><header><b>Radar</b>{navigation}</header><main>{content}</main></body></html>"""
 
 

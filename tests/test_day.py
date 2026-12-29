@@ -1,0 +1,107 @@
+"""A day of news from recorded answers: archive, one page, named gaps and the estimate."""
+import re
+import unittest
+
+from radar import day
+from radar.archive import Archive
+
+AT = "2026-12-29T12:00:00Z"
+FEED = """<rss version="2.0"><channel><title>Лента</title>
+<item><guid>a</guid><title>Вышел Atlas 2</title><link>https://example.org/atlas?utm_source=x</link>
+<description>Что нового</description><pubDate>Tue, 29 Dec 2026 09:00:00 GMT</pubDate></item>
+<item><guid>b</guid><title>&lt;script&gt;alert(1)&lt;/script&gt;</title><link>https://example.org/b</link>
+<pubDate>Tue, 29 Dec 2026 08:00:00 GMT</pubDate></item>
+<item><guid>old</guid><title>Позавчера</title><link>https://example.org/old</link>
+<pubDate>Sun, 27 Dec 2026 09:00:00 GMT</pubDate></item></channel></rss>"""
+HITS = {"hits": [
+    dict(objectID="7", title="Atlas 2 is out", url="https://example.org/atlas", points=90,
+         num_comments=12, created_at="2026-12-29T10:00:00Z"),
+    dict(objectID="8", title="Two days old", url="https://example.org/8", created_at="2026-12-27T10:00:00Z"),
+    dict(objectID="9", created_at="2026-12-29T10:00:00Z")]}
+ENTRIES = [
+    dict(name="feed", type="rss", url="https://feed.example.org/rss"),
+    dict(name="hn", type="hn_front_page", limit=3),
+    dict(name="closed", type="rss", url="https://closed.example.org/rss"),
+    dict(name="page", type="listing", url="https://example.org/news"),
+    dict(name="off", type="rss", url="https://off.example.org/rss", enabled=False),
+    dict(name="odd", type="carrier_pigeon"),
+]
+FIXTURES = {
+    "feed": [{"text": FEED}],
+    "hn": [{"json": {"hits": HITS["hits"][:2]}, "match": ["hn.algolia.com/api/v1/search?", "tags=front_page"]}],
+    "closed": [{"status_code": 403}],
+}
+
+
+def collect(archive, at=AT, entries=ENTRIES, **answers):
+    return day.run(entries, archive, at=at, fixtures={**FIXTURES, **answers})
+
+
+class Day(unittest.TestCase):
+    def test_a_day_becomes_one_page_with_merged_repeats_and_named_gaps(self):
+        with Archive(":memory:") as archive:
+            result = collect(archive)
+        self.assertEqual((result["received"], result["fresh"], len(result["news"])), (3, 3, 2))
+        self.assertEqual(result["news"][0]["sources"], ["feed", "hn"])
+        self.assertEqual(result["failed"], [("closed", "сайт ответил ошибкой HTTP 403")])
+        self.assertEqual(result["skipped"], [
+            ("page", "страница без ленты, нужен отдельный разбор HTML"),
+            ("off", "выключен в ai-news-bot"), ("odd", "тип carrier_pigeon не поддержан")])
+        page = day.render(result)
+        for text in ('href="https://example.org/atlas', "feed, hn", 'datetime="2026-12-29T09:00:00Z"',
+                     "news.ycombinator.com/item?id=7", "HTTP 403", "DeepSeek V4.1 Flash", "запросов 2"):
+            self.assertIn(text, page)
+        self.assertNotIn("Позавчера", page)
+        self.assertNotIn("<script", page)
+
+    def test_repeat_adds_nothing_and_a_failed_repeat_keeps_the_news(self):
+        with Archive(":memory:") as archive:
+            first = collect(archive)
+            again = collect(archive, at="2026-12-29T12:01:00Z")
+            broken = collect(archive, at="2026-12-29T12:02:00Z", feed=[{"text": "<html>Стоп</html>"}])
+        self.assertEqual((again["received"], again["fresh"]), (3, 0))
+        self.assertEqual(again["news"], first["news"])
+        self.assertEqual(broken["news"], first["news"])
+        self.assertIn(("feed", "ответ не читается"), broken["failed"])
+
+    def test_estimate_multiplies_measured_prompts_by_the_published_price(self):
+        # 1,000,000 Latin and 500,000 Cyrillic characters: 300,000 tokens each. 100 answers of 256.
+        price = day.cost(dict(requests=100, ascii=1_000_000, other=500_000))
+        self.assertEqual((price["tokens_in"], price["tokens_out"]), (600_000, 25_600))
+        self.assertAlmostEqual(price["dollars"], 0.21072)
+        with Archive(":memory:") as archive:
+            small = collect(archive)["cost"]
+            empty = collect(archive, at="2027-01-29T12:00:00Z")
+        self.assertEqual(small["requests"], 2)
+        # Both prompts carry the instructions of the profile, not only the few words of the news.
+        self.assertGreater(small["tokens_in"], 600)
+        self.assertEqual((empty["news"], empty["cost"]["requests"], empty["cost"]["dollars"]), ([], 0, 0))
+
+    def test_open_lists_keep_the_day_and_report_broken_rows(self):
+        entries = [
+            dict(name="topic", type="hn_topic", query="breach"),
+            dict(name="papers", type="hf_daily_papers"), dict(name="rising", type="github_rising", days=7),
+            dict(name="org", type="github_org", url="https://api.github.com/orgs/demo/repos?per_page=5"),
+            dict(name="spaces", type="hf_spaces", url="https://huggingface.co/api/spaces?limit=5"),
+            dict(name="models", type="hf_trending_models")]
+        stamp = "2026-12-29T01:00:00.000Z"
+        repo = dict(full_name="Demo/App", description="Tool", html_url="https://github.com/Demo/App", created_at=stamp)
+        with Archive(":memory:") as archive:
+            result = collect(
+                archive, entries=entries,
+                topic=[{"json": HITS, "match": ["query=breach", "search_by_date"]}],
+                papers=[{"json": [dict(paper=dict(id="2612.1", title="Paper", publishedAt="2026-12-20T00:00:00Z",
+                                                  submittedOnDailyAt=stamp))]}],
+                rising=[{"json": {"items": [repo]}, "match": ["2026-12-22"]}],
+                org=[{"json": [repo, dict(repo, full_name="Demo/Fork", fork=True)]}],
+                spaces=[{"json": [dict(id="demo/space", createdAt=stamp)]}],
+                models=[{"json": {"error": "busy"}}])
+        self.assertEqual({n["title"]: n["sources"] for n in result["news"]}, {
+            "Atlas 2 is out": ["topic"], "Paper": ["papers"], "Demo/App: Tool": ["org", "rising"],
+            "Hugging Face Space demo/space": ["spaces"]})
+        self.assertEqual(result["failed"], [("topic", "не разобрано записей: 1"), ("models", "ответ не читается")])
+        self.assertTrue(all(re.match("https://", n["url"]) for n in result["news"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
