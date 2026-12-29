@@ -81,7 +81,7 @@ class Reader(Bot):
         now = moment(at).timestamp()
         for row in self.db.execute("""
                 SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND attempted>? AND status IN ('unknown','sending')
-                ORDER BY id""", (*self.scope, now - 86400)).fetchall():
+                ORDER BY id""", (*self.scope, now - self.max_age.total_seconds())).fetchall():
             age = now - row["attempted"]
             if age < (60 if row["status"] == "unknown" else 120):
                 return False
@@ -106,21 +106,35 @@ class Reader(Bot):
         numbers = self.db.execute(known, self.scope * 2).fetchall()
         taken = {n for n, _ in numbers}
         number, missing = max((n for n, when in numbers if when <= row["attempted"]), default=0), 0
-        keys = dict(inline_keyboard=self.keyboard(job["assessment_id"][:32], at))
+        rows = self.keyboard(job["assessment_id"][:32], at)
+
+        def put(rows):
+            return self.transport("editMessageReplyMarkup", dict(
+                chat_id=self.user_id, message_id=number, reply_markup=dict(inline_keyboard=rows)))
+
         for number in range(number + 1, number + 200):
             if missing == PROBES:
                 return 0
             if number in taken:
                 continue
             try:
-                answer = self.transport("editMessageReplyMarkup", dict(chat_id=self.user_id, message_id=number, reply_markup=keys))
-                if isinstance(answer, dict) and job["card"]["title"] in (answer.get("text") or ""):
+                try:
+                    answer = put(rows)
+                except Rejected as refusal:
+                    if "not modified" not in str(refusal):
+                        raise
+                    # The buttons are there, perhaps since a search that broke off. Only the text tells whose message it is.
+                    answer = put(rows[:1])
+                    put(rows)
+                if not isinstance(answer, dict):
+                    return None
+                if job["card"]["title"] in (answer.get("text") or ""):
                     return number
+                self.note(dict(message_id=number), at)
+                put([])                 # Marks under another message would go to this card
             except Later:
                 return None
             except Rejected as refusal:
-                if "not modified" in str(refusal):
-                    return number
                 if "not found" in str(refusal):
                     missing += 1
                 elif "can't be edited" not in str(refusal):

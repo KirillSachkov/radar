@@ -397,11 +397,71 @@ class StreamTests(Stand):
                 self.feed("feed:b", at("09:00"), "Beam для голоса")
                 self.tick(at("09:01"))
                 self.assertEqual(len(self.wire.cards()), 2)
-                for step in range(120):
-                    self.tick(at(f"{10 + step // 10}:{step % 10 * 6:02}"))
-                self.assertEqual(len(self.wire.cards()), 2)
+                for hour in range(10, 20):
+                    self.feed("feed:b", at(f"{hour}:00"), f"Beam часа {hour}")
+                    for minute in range(1, 10):
+                        self.tick(at(f"{hour}:{minute:02}"))
+                    self.assertEqual(len(self.wire.cards()), hour - 7)
                 self.assertEqual(self.archive.db.execute("SELECT count(*) FROM assessments WHERE status='pending'").fetchone()[0], 0)
-                self.assertLess(self.model.stages().count(stage), 20)
+                self.assertLess(self.model.stages().count(stage), 30)
+
+    def test_a_headline_alone_that_the_model_refuses_does_not_rest_the_stream(self):
+        self.model.poison = {"triage": "Яд"}
+        self.feed("feed:a", at("08:00"), "Яд")
+        for minute in range(1, 60):
+            self.tick(at(f"08:{minute:02}"))
+        self.assertLessEqual(self.model.stages().count("triage"), 3)
+        self.feed("feed:b", at("09:00"), "Beam для голоса")
+        self.tick(at("09:01"))
+        self.assertEqual(len(self.wire.cards()), 1)
+
+    def test_hours_without_a_model_lose_nothing_and_cost_little(self):
+        for stage in ("triage", "choice"):
+            for silent in (True, False):
+                with self.subTest(stage=stage, silent=silent):
+                    self.setUp()
+                    self.models.budgets(10**12, {PROJECT: 10**12}, daily=10**12)
+                    self.feed("feed:a", at("08:00"), *[f"Beam номер {'я' * n}" for n in range(1, 41 if stage == "triage" else 13)])
+                    self.model.fail, self.model.garbage = (stage, {}) if silent else (None, {stage: "Извините"})
+                    for minute in range(1, 420):
+                        self.tick(at(f"{8 + minute // 60:02}:{minute % 60:02}"))
+                    # A useless answer about headlines is cheap, and a few smaller questions may find its cause.
+                    self.assertLess(self.model.stages().count(stage), 150 if stage == "triage" and not silent else 25)
+                    self.model.fail, self.model.garbage = None, {}
+                    for minute in range(0, 59):
+                        self.tick(at(f"15:{minute:02}"))
+                    self.assertEqual(len(self.wire.cards()), 40 if stage == "triage" else 12)
+
+    def test_a_search_for_a_card_that_broke_off_starts_over(self):
+        for broken in (Later, OSError):
+            for heard in (True, False):
+                with self.subTest(broken=broken, heard=heard):
+                    self.setUp()
+                    self.wire.chat[1] = dict(text="Личная лента Radar", reply_markup={})
+                    self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+                    self.wire.lost = ["never"]
+                    self.tick(at("08:02"))
+                    edits = []
+
+                    def breaks(method, payload):
+                        if method != "editMessageReplyMarkup":
+                            return self.wire(method, payload)
+                        edits.append(payload)
+                        if len(edits) == 1 and heard or len(edits) == 2:
+                            answer = self.wire(method, payload)
+                            if len(edits) == 1:
+                                return answer
+                        elif len(edits) == 1:
+                            self.wire(method, payload)
+                        raise broken()
+
+                    self.bot.transport = breaks
+                    self.tick(at("08:04"))
+                    self.bot.transport = self.wire
+                    for minute in range(5, 9):
+                        self.tick(at(f"08:{minute:02}"))
+                    self.assertEqual(sum("Atlas" in m["text"] for m in self.wire.chat.values()), 1)
+                    self.assertEqual(self.wire.chat[1]["reply_markup"]["inline_keyboard"], [])
 
     def test_a_card_that_cannot_be_written_does_not_hold_the_other(self):
         self.model.poison = {"card": "Atlas"}
