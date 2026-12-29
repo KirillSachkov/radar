@@ -250,7 +250,7 @@ class Desk:
         for mark in self.feedback.list(self.project, self.user, at=at):
             job = self.store.get(self.project, mark["assessment_id"])
             if job and mark["action"] in names:
-                marks.append(dict(mark=names[mark["action"]] + (", идея поста" if job["profile"] == "ideas" else ""),
+                marks.append(dict(mark=names[mark["action"]] + (", идея поста" if job["profile"] == "ideas" or job.get("idea") else ""),
                                   title=job["change"]["summary"]))
                 texts.append(" ".join([job["change"]["summary"], *(e["title"] for e in job["change"]["evidence"])]))
         old = len(marks) - LATEST
@@ -461,7 +461,8 @@ class Desk:
     def same(url, job, past, at):
         """The recent card with this address. One source that gives an address twice has two news on one page."""
         found = None if job["item"].get("prices") else received(past).get(url)
-        if found and past[found-1]["source"] != job["source"] and moment(at) - moment(past[found-1]["at"]) <= RECENT:
+        # The previous bot read the same sources, so there its card is this very publication.
+        if found and (past[found-1]["source"] != job["source"] or past[found-1]["status"] == "carried") and moment(at) - moment(past[found-1]["at"]) <= RECENT:
             return found
 
     def choose(self, jobs, past, at, calls):

@@ -14,10 +14,12 @@ from .feedback import Feedback
 from .monitor import emit
 from .scheduler import iso
 
-VERDICTS = {"good": "like", "bad": "miss", "known": "known"}
+# The reader could add a reason to a refusal: three of them say only that the story was not for them.
+VERDICTS = {"good": "like", "bad": "miss", "known": "known", "old": "late", "repeat": "repeat",
+            "offtopic": "miss", "vague": "miss", "ad": "miss"}
 
 
-def told(project, row, stamp):
+def told(project, row, stamp, kind):
     """One story of the previous bot in the shape of a sent card."""
     verdict = json.loads(row["verdict"] or "{}")
     title = said(verdict.get("title_ru"), 200) or plain(row["title"], 200)
@@ -34,7 +36,8 @@ def told(project, row, stamp):
         change=dict(change_id=key, event_id=key, summary=title, subject="", event_at=evidence["published_at"], first_seen_at=seen,
                     mode="live", urgent=False, confirmed=False, reason="", evidence=[evidence]),
         item=dict(title=evidence["title"], text="", **({"prices": True} if row["source_group"] == "pricing" else {})),
-        card=dict(title=title, what=said(verdict.get("summary_ru"), 400), why=said(verdict.get("reason"), 300), url=url))
+        **({"idea": True} if kind == "idea" else {}),       # sent as a subject for a post, not as news
+        card=dict(title=title, what=said(verdict.get("summary_ru"), 600), why=said(verdict.get("reason"), 300), url=url))
 
 
 def carry(archive, project, path, at):
@@ -46,21 +49,22 @@ def carry(archive, project, path, at):
     feedback = Feedback(archive)
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as old:
         old.row_factory = sqlite3.Row
-        sent = dict(old.execute("SELECT nid,max(ts) FROM sends WHERE nid IS NOT NULL GROUP BY nid"))
+        sent = {r["nid"]: r for r in old.execute("SELECT nid,kind,max(ts) AS ts FROM sends WHERE nid IS NOT NULL GROUP BY nid")}
         marks = [(r["nid"], VERDICTS[r["verdict"]], r["ts"]) for r in old.execute("SELECT * FROM feedback_log ORDER BY ts")]
-        marks += [(json.loads(r["snapshot"])["nid"], "save", r["saved_at"])
-                  for r in old.execute("SELECT * FROM bookmarks WHERE NOT hidden")]
+        # A bookmark could also be put on an entry of the ideas archive that was never sent.
+        marks += [(nid, "save", r["saved_at"]) for r in old.execute("SELECT * FROM bookmarks WHERE NOT hidden")
+                  if (nid := json.loads(r["snapshot"]).get("nid")) in sent]
         start = moment(at) - MEMORY
-        stamps = {nid: ts for nid, ts in sent.items() if start <= moment(ts) <= moment(at)}
+        stamps = {nid: r["ts"] for nid, r in sent.items() if start <= moment(r["ts"]) <= moment(at)}
         for nid, _, ts in marks:
             # A mark points at a story that was there before it.
-            stamps[nid] = min(stamps.get(nid) or sent.get(nid) or ts, ts, key=moment)
+            stamps[nid] = min(sent[nid]["ts"] if nid in sent else ts, ts, key=moment)
         stories = []
         for nid, ts in stamps.items():
             found = old.execute("SELECT i.*,v.verdict FROM items i LEFT JOIN verdicts v USING(nid) WHERE nid=?", (nid,)).fetchone()
             if not found:
                 raise ValueError("В базе прежнего бота нет отправленной записи")
-            stories.append(told(project, found, utc(ts)))
+            stories.append(told(project, found, utc(ts), sent[nid]["kind"] if nid in sent else None))
     added = 0
     with archive.db:
         archive.db.execute("BEGIN IMMEDIATE")

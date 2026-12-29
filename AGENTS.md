@@ -1,6 +1,6 @@
 # Radar
 
-Radar collects news, tools and topics for posts from open sources. It works locally and nobody reads it yet: [README](README.md), [the goal and principles](docs/agents/compass.md). Write to people in Russian. Keep agent instructions in English.
+Radar collects news, tools and topics for posts from open sources. It runs on a server and is the owner's only news bot: [README](README.md), [the goal and principles](docs/agents/compass.md). Write to people in Russian. Keep agent instructions in English.
 
 | Task | Start here |
 | --- | --- |
