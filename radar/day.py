@@ -32,7 +32,7 @@ REASONS = {
     "timeout": "не ответил вовремя", "network": "нет соединения", "host_denied": "переадресует на другой сайт",
     "encoding": "прислал сжатый ответ", "size_limit": "ответ больше допустимого",
     "unsafe_url": "небезопасный адрес", "invalid_source": "не подошла настройка источника",
-    "request_limit": "слишком много запросов",
+    "request_limit": "слишком много запросов", "unknown": "сбой Radar при разборе",
 }
 STYLE = """
 h2{margin-top:2.5rem}.news{padding:1rem 0;border-top:1px solid #bec9c1}
@@ -75,7 +75,15 @@ def read(entry, *, run, start, end, fixtures=None):
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         # One broken answer must not cost the day of the others.
         return dict(schema=1, source=fields["source"], run=run, mode="live", start=start, end=end,
-                    observed_at=end, next_cursor=end, adapter_revision="radar:day:1", items=[], status="failure")
+                    observed_at=end, next_cursor=end, adapter_revision="radar:day:1", items=[], status="failure", limitation="unknown")
+
+
+def cut(entry, packet):
+    """The list ended before the day did. An ordinary feed does not tell, rankings are not a day."""
+    count = len(packet["items"])
+    if entry["type"] in {"hn_new", "hn_show", "hn_topic", "bsky_user"}:
+        return count and count >= entry.get("limit", 25)
+    return entry["type"] == "rss" and urlsplit(entry["url"]).hostname == "news.google.com" and count >= 100
 
 
 def reason(report):
@@ -118,13 +126,16 @@ def run(entries, archive, *, at, fixtures=None):
 
     def fetch(entry):
         answers = None if fixtures is None else fixtures[entry["name"]]
-        return entry["name"], read(entry, run="day:" + end, start=start, end=end, fixtures=answers)
+        return entry, read(entry, run="day:" + end, start=start, end=end, fixtures=answers)
 
-    failed, empty, answered = [], [], 0
+    failed, empty, partial, answered = [], [], [], 0
     with ThreadPoolExecutor(8) as pool:
-        for name, packet in pool.map(fetch, active):
+        for entry, packet in pool.map(fetch, active):
+            name = entry["name"]
             archive.grant(PROJECT, packet["source"])
             report = archive.ingest(packet)
+            if cut(entry, packet):
+                partial.append((name, f"видны только последние {len(packet['items'])}"))
             if report["status"] in {"success", "empty"}:
                 answered += 1
                 if report["status"] == "empty":
@@ -145,7 +156,7 @@ def run(entries, archive, *, at, fixtures=None):
                          discussion=next((m["discussion_url"] for m in members if m.get("discussion_url")), None)))
     news.sort(key=lambda n: moment(n["published_at"]), reverse=True)
     return dict(start=start, end=end, received=len(rows), fresh=sum(r["first_seen_at"] == end for r in rows),
-                news=news, answered=answered, failed=failed, empty=empty, skipped=skipped, cost=cost(measured))
+                news=news, answered=answered, failed=failed, empty=empty, partial=partial, skipped=skipped, cost=cost(measured))
 
 
 def thousands(number):
@@ -158,10 +169,11 @@ def summary(day):
         ("Пришло за сутки", f"{day['received']}, из них впервые в этом запуске {day['fresh']}"),
         ("После склейки повторов", str(len(day["news"]))),
         ("Источники", f"ответили {day['answered']}, не прочитаны {len(day['failed'])}, "
-                      f"не подключены {len(day['skipped'])}"),
+                      f"не подключены {len(day['skipped'])}. "
+                      f"У {len(day['partial'])} список короче суток: на деле новостей больше"),
         ("Отбор моделью за день", f"примерно ${price['dollars']:.2f}: {PRICE['model']}, "
                                   f"запросов {price['requests']}"),
-        ("Как посчитано", f"один запрос на новость, около {thousands(price['tokens_in'])} токенов на вход и не больше "
+        ("Как посчитано", f"один запрос на новость без режима рассуждений, около {thousands(price['tokens_in'])} токенов на вход и не больше "
                           f"{thousands(price['tokens_out'])} на выход. Цена за миллион: вход ${PRICE['input']}, "
                           f"выход ${PRICE['output']} в часы пик, на {PRICE['date']}. "
                           "Модель не вызывалась, тексты карточек сюда не входят"),
@@ -178,12 +190,13 @@ def render(day):
              f"UTC{local(day['end'], '%z')}</p><dl>"]
     parts += [f"<dt><strong>{escape(k)}</strong></dt><dd>{escape(v)}</dd>" for k, v in summary(day)]
     parts.append("</dl>")
-    for title, rows in [("Не прочитаны", day["failed"]), ("Не подключены", day["skipped"]),
+    for title, rows in [("Не прочитаны", day["failed"]), ("Список короче суток", day["partial"]),
+                        ("Не подключены", day["skipped"]),
                         ("Ответили, но за сутки ничего нового", [(name, "") for name in day["empty"]])]:
         if rows:
             lines = "".join(f"<li><strong>{escape(name)}</strong>{' – ' + escape(why) if why else ''}</li>"
                             for name, why in rows)
-            parts.append(f"<details{' open' if title == 'Не прочитаны' else ''}><summary>{title}: {len(rows)}"
+            parts.append(f"<details{' open' if title in ('Не прочитаны', 'Список короче суток') else ''}><summary>{title}: {len(rows)}"
                          f"</summary><ul>{lines}</ul></details>")
     parts.append("<h2>Новости</h2>")
     for item in day["news"]:
@@ -206,6 +219,8 @@ def main():
     args = parser.parse_args()
     try:
         entries = json.loads(args.sources.expanduser().read_text(encoding="utf-8"))["sources"]
+        if not all(entry["name"] and entry["type"] for entry in entries):
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         parser.error(f"Не удалось прочитать список источников {args.sources}")
     verify_build(selected())
@@ -216,7 +231,7 @@ def main():
     path.write_text(render(day), encoding="utf-8")
     for name, value in summary(day):
         print(f"{name}: {value}")
-    for name, why in day["failed"] + day["skipped"]:
+    for name, why in day["failed"] + day["partial"] + day["skipped"]:
         print(f"  {name}: {why}")
     print(f"Выпуск: {path}")
 

@@ -79,7 +79,7 @@ class Day(unittest.TestCase):
 
     def test_open_lists_keep_the_day_and_report_broken_rows(self):
         entries = [
-            dict(name="topic", type="hn_topic", query="breach"),
+            dict(name="topic", type="hn_topic", query="breach", limit=1),
             dict(name="papers", type="hf_daily_papers"), dict(name="rising", type="github_rising", days=7),
             dict(name="org", type="github_org", url="https://api.github.com/orgs/demo/repos?per_page=5"),
             dict(name="spaces", type="hf_spaces", url="https://huggingface.co/api/spaces?limit=5"),
@@ -99,6 +99,7 @@ class Day(unittest.TestCase):
         self.assertEqual({n["title"]: n["sources"] for n in result["news"]}, {
             "Atlas 2 is out": ["topic"], "Paper": ["papers"], "Demo/App: Tool": ["org", "rising"],
             "Hugging Face Space demo/space": ["spaces"]})
+        self.assertEqual(result["partial"], [("topic", "видны только последние 1")])
         self.assertEqual(result["failed"], [("topic", "не разобрано записей: 1"), ("models", "ответ не читается")])
         self.assertTrue(all(re.match("https://", n["url"]) for n in result["news"]))
 
