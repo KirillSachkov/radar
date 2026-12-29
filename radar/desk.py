@@ -146,7 +146,7 @@ def addresses(job):
 
 def received(past):
     """The addresses of every sent card, each with the number of the card in the list a model sees."""
-    return {url: n for n, job in enumerate(past, 1)
+    return {url: n for n, job in enumerate(past, 1) if not job["item"].get("prices")
             for url in [job["card"]["url"], *(e["source_url"] for e in job["change"]["evidence"])]}
 
 
@@ -390,7 +390,8 @@ class Desk:
             also = [key for n in (story.get("also") if isinstance(story.get("also"), list) else []) if (key := pick(n))]
             main_job = jobs[story["main"]-1]
             before = card(story.get("sent")) or not main_job["item"].get("prices") and known.get(main_job["source_url"])
-            if before and (score(story.get("score")) or 0) < PRESSING:
+            worth = score(story.get("score"))
+            if before and (main_job["score"] if worth is None else worth) < PRESSING:
                 # A detail of a known story. Only a strong new fact brings it back.
                 repeats.update(dict.fromkeys([main, *also], past[before-1]["assessment_id"]))
                 continue

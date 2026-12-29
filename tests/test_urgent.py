@@ -66,6 +66,12 @@ class UrgentTests(Stand):
         self.assertEqual(self.stages("urgent"), 1)
         self.assertFalse(self.wire.sent()[-1]["disable_notification"])
         self.assertNotIn("та же ссылка", self.model.prompts[-2][2])
+        self.model.urgent = {**self.story, "also": []}      # an article that leads to the same page
+        self.feed("feed:a", at("15:00"), "Atlas дорожает")
+        self.archive.db.execute("UPDATE versions SET content=replace(content,'https://a.example/14','https://a.example/pricing')")
+        self.tick(at("15:12"))
+        self.tick(at("15:24"))
+        self.assertEqual(sum(not m["disable_notification"] for m in self.wire.sent()), 2)
 
     def test_ordinary_news_waits_and_questions_are_limited(self):
         for hour in range(0, 24):

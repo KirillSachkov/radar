@@ -334,7 +334,7 @@ class DeskTests(Stand):
         self.assertEqual(len(self.wire.sent()), 1)
         self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive подробностях", at("18:02"))["text"])
         self.feed("feed:b", at("19:00"), "Atlas стал платным")
-        self.model.garbage["choice"] = answer(1, 9)
+        self.model.garbage["choice"] = answer(1, None)      # without a score the first reading decides, here 9
         self.tick(at("10:00", 30))
         self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
 
