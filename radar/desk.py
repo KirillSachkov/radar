@@ -582,6 +582,8 @@ class Desk:
         if not before and (same := self.same(url, members[0], past, at)):
             return dict(drop="repeat", before=past[same-1]["assessment_id"])
         text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300), ("doubt", 300))}
+        if not re.search(r"\w{5}", text["doubt"]):
+            text["doubt"] = ""      # "null", "нет" and "–" are no doubt
         read = links[:ours]
         try:
             event = date.fromisoformat(day[0]).isoformat() if day else None
@@ -590,7 +592,8 @@ class Desk:
         facts = [dict(text=fact, url=read[row["n"]-1]) for row in rows(answer, "facts")[:8]
                  if type(row.get("n")) is int and 0 < row["n"] <= len(read) and (fact := said(row.get("text"), 300))]
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
-                    doubt=text["doubt"], facts=facts, event=event, sources=list(dict.fromkeys([url, *read])),
+                    # A draft of the version before levels was not asked for them.
+                    **({"doubt": text["doubt"]} if "doubt" in answer else {}), **({"facts": facts} if "facts" in answer else {}), event=event, sources=list(dict.fromkeys([url, *read])),
                     # An aggregator's address is of no use once the article behind it is known.
                     passed=[link for link, page in opened.items() if page["url"] != link and page["url"] in read],
                     **({"before": before} if before else {}),

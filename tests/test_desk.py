@@ -357,7 +357,7 @@ class StreamTests(Stand):
     def test_the_first_line_tells_what_kind_of_news_it_is(self):
         for level, kind, page, line, silent in (
                 ("urgent", "news", dict(doubt="Google молчит, пишет один канал"), "🚨 Срочно · ⚠️ Не подтверждено", False),
-                ("strong", "news", {}, "🔥 Важное", True), ("news", "news", dict(doubt=None), "📰 Новость", True),
+                ("strong", "news", {}, "🔥 Важное", True), ("news", "news", dict(doubt=None), "📰 Новость", True), ("news", "news", dict(doubt="null"), "📰 Новость", True),
                 ("loud", "news", {}, "📰 Новость", True), (None, "news", {}, "📰 Новость", True),
                 ("news", "tool", {}, "🛠 Инструмент", True), ("strong", "tool", {}, "🔥 Важное · Инструмент", True),
                 ("urgent", "tool", {}, "🚨 Срочно · Инструмент", False)):
