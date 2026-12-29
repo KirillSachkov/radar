@@ -46,7 +46,8 @@ class Page(HTMLParser):
         elif not self.hidden and tag == "a" and len(self.links) < LINKS:
             try:
                 link = outward(urljoin(self.url, attrs.get("href") or ""))
-                if urlsplit(link).scheme == "https" and len(link) <= ADDRESS and link not in self.links:
+                # Programs disagree about the host of an address with a backslash or a space.
+                if urlsplit(link).scheme == "https" and not re.search(r"[\\\s\x00-\x1f]", link) and len(link) <= ADDRESS and link not in self.links:
                     self.links.append(link)
             except ValueError:
                 pass

@@ -260,7 +260,7 @@ class Pulse:
                 item=event["item"], noticed_at=event["change"]["first_seen_at"], status="selected", at=at, cutoff=at, reason=idea["angle"],
                 score=event["score"] if idea["score"] is None else idea["score"],
                 card=dict(title=idea["title"], what=idea["fact"], why=idea["angle"], url=url, similar=idea["similar"],
-                          **({"told": card["title"]} if card else {}))))
+                          **({"told": [event["assessment_id"], card["title"]]} if card and card["what"] else {}))))
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             for job in jobs:

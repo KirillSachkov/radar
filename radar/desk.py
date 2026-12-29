@@ -153,8 +153,7 @@ def received(past):
 
 
 def posted(link):
-    parts = urlsplit(link)
-    return parts.hostname in ("x.com", "twitter.com") and "/status/" in parts.path
+    return re.fullmatch(r"https://(?:x|twitter)\.com/\w{1,30}/status/\d{1,25}(?:\?[\w=&%.-]*)?", link, re.ASCII)
 
 
 def prior(past, at):
@@ -465,10 +464,9 @@ class Desk:
                   if type(n) is int and 0 < n <= len(links)]
         # A link of the page is a promise. Take the first one that opens. A post in X never opens without a browser.
         ours = links[:len({page["url"] for _, page in pages})]
-        opened = [link for link in chosen if link in ours or posted(link) or self.read(link)["text"]]
-        url = opened[0] if opened else spare
+        url = next((link for link in dict.fromkeys(chosen) if link in ours or posted(link) or self.read(link)["text"]), spare)
         if posted(url):
-            url = next((link for link in opened if link not in ours and not posted(link)), url.partition("?")[0])
+            url = url.partition("?")[0]
         text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300))}
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))

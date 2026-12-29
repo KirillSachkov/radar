@@ -68,6 +68,12 @@ class PulseTests(Stand):
         idea = self.wire.sent()[-1]["text"]
         self.assertTrue(idea.startswith("Идея поста\n<b>Atlas 2 подешевел</b>\n\nК новости, которая уже приходила: «Вышел Atlas 2»"))
         self.assertNotIn("вдвое", idea)             # the fact is in the card above
+        with self.archive.db:
+            self.archive.db.execute("UPDATE bot_delivery SET status='failed' WHERE id=1")
+        job, = [j for j in self.bot.jobs(at("10:02"), 1, "selected") if j["profile"] == "ideas"]
+        self.assertIn("упала &lt;вдвое&gt;", self.bot.card(job))
+        with self.archive.db:
+            self.archive.db.execute("UPDATE bot_delivery SET status='sent' WHERE id=1")
         for words in ("<b>Ракурс:</b> Сравни", "×3,0 к обычному", 'href="https://n.example'):
             self.assertIn(words, idea)
         prompt = next(user for stage, _, user in self.model.prompts if stage == "ideas")
