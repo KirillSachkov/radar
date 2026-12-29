@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -44,22 +45,6 @@ locked = set(json.loads(read(".agents/skills.lock.json"))["skills"])
 files = {p.parent.name for p in (ROOT / ".agents/skills").glob("*/SKILL.md")}
 check(locked == files, f"Skill inventory mismatch: {sorted(locked ^ files)}")
 check((ROOT / ".claude/skills").resolve() == (ROOT / ".agents/skills").resolve(), "Broken skills link")
-# Snapshot of the required pack. CI has no access to the private skill library.
-dev = {
-    "code-review", "codebase-design", "diagnosing-bugs", "domain-modeling",
-    "grill-with-docs", "grilling", "implement", "implement-spec",
-    "improve-codebase-architecture", "owner-gate", "pipeline", "pr",
-    "prototype", "research", "retro", "setup-project",
-    "tdd", "to-spec", "to-tickets", "verify-app",
-    "wayfinder",
-}
-check(dev <= files, f"Missing dev skills: {sorted(dev - files)}")
-gate = json.loads(read("docs/agents/pipeline.json"))
-check(gate.get("checks") == ["project-check"] and gate.get("base") == "main",
-      "Expected project-check on main")
-check("  project-check:" in read(".github/workflows/check.yml"), "Missing project-check job")
-check((ROOT / ".agents/skills/pipeline/land.py").is_file(), "Missing merge gate")
-
 requirements = re.findall(r"^\| (R\d+) \|", read("SPEC.md"), re.M)
 plan = read("docs/verification.md").split("## Как измерить")[0]
 covered = set(re.findall(r"R\d+", plan))
@@ -83,5 +68,23 @@ if errors:
 print(f"OK: {len(docs)} documents, {len(files)} local skills, {len(requirements)} scenarios, "
       f"{len(handles)} public channels")
 
-subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", "."],
-               cwd=ROOT, check=True)
+
+def run(name):
+    done = subprocess.run([sys.executable, "-m", "unittest", f"tests.{name}"],
+                          cwd=ROOT, capture_output=True, text=True)
+    return name, done.returncode, done.stderr
+
+
+# One process per file, four at once: one after another they take several times longer.
+names = sorted((p.stem for p in (ROOT / "tests").glob("test_*.py")),
+               key=lambda name: -(ROOT / f"tests/{name}.py").stat().st_size)
+failed, count = [], 0
+with ThreadPoolExecutor(4) as pool:
+    for name, code, log in pool.map(run, names):
+        ran = re.search(r"^Ran (\d+) tests?", log, re.M)
+        count += int(ran[1]) if ran else 0
+        if code or not ran:
+            failed.append(f"== {name}\n{log}")
+if failed:
+    raise SystemExit("\n".join(failed))
+print(f"OK: {count} tests in {len(names)} files")

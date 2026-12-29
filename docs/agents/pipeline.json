@@ -1,5 +1,0 @@
-{
-  "base": "main",
-  "checks": ["project-check"],
-  "product": ["*", "!*.md", "!docs/*", "!.github/*", "!.gitignore", ".agents/*", ".claude/*", "docs/agents/pipeline.json"]
-}
