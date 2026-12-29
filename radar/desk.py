@@ -465,6 +465,8 @@ class Desk:
                 change.update(summary=card["title"], evidence=change["evidence"] + [
                     e for other in also for e in other["change"]["evidence"]])
                 self.store.depend(job, [other["version_id"] for other in also])
+                if job["stage"] == "choice":
+                    job["swayed"] = None        # An earlier digest left it because of that mark, this one took it
                 self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at,
                              score=job["score"] if story["score"] is None else story["score"], card=card, cost=cost,
                              **{key: story[key] for key in ("swayed", "urgent") if key in story})
@@ -494,6 +496,13 @@ class Desk:
                             (encode(dict(cards=len(selected), cost=cost, considered=len(jobs))), self.project, slot))
         return selected
 
+    def _unanswered(self, slot, stop):
+        """The reservation of an unanswered request is taken from the evening digest. Two of them end the checks of the day."""
+        if str(stop) == "unknown":
+            with self.db:
+                self.db.execute("UPDATE desk_slots SET attempts=attempts+? WHERE project=? AND slot=?",
+                                (ALARM_CHECKS // 2, self.project, slot))
+
     def alarm(self, at, on_saved=None):
         """Ask about news that cannot wait. One question for each candidate, so a break costs the urgency, not the news."""
         day = moment(at).astimezone(ZONE).date().isoformat()
@@ -519,11 +528,7 @@ class Desk:
         try:
             story = self._ask(self.editor, "urgent", alarmed, URGENT, prompt, pending, at, calls).get("story")
         except Paused as stop:
-            if str(stop) == "unknown":
-                # Its reservation is taken from the evening digest. The second one ends the checks of the day.
-                with self.db:
-                    self.db.execute("UPDATE desk_slots SET attempts=attempts+? WHERE project=? AND slot=?",
-                                    (ALARM_CHECKS // 2, self.project, slot))
+            self._unanswered(slot, stop)
             raise
         number = story.get("main") if story else None
         if type(number) is not int or not 0 < number <= len(pending) or not said(story.get("title"), 200):
@@ -540,7 +545,8 @@ class Desk:
             opened = dict(zip(urls, pool.map(self.read, urls)))
         try:
             card = self.write(chosen, members, opened, at, calls)
-        except Paused:
+        except Paused as stop:
+            self._unanswered(slot, stop)
             card = dict(title=chosen["title"], what="", why=chosen["why"], url=jobs[chosen["main"]]["source_url"])
         progress = dict(calls=calls, cards={chosen["main"]: card}, choice=dict(stories=[chosen], repeats={}, left={}))
         return len(self._publish(f"{slot}:{chosen['main'][:16]}", at, progress, jobs, on_saved))

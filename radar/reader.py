@@ -57,16 +57,22 @@ class Reader(Bot):
         return super()._left(settings, now, True) if urgent else 1
 
     def urgent_room(self, settings, now):
-        """Urgent messages still allowed today. One on its way takes its place too."""
-        waiting, = self.db.execute("""SELECT count(*) FROM bot_delivery WHERE project=? AND recipient=?
-                                      AND urgent AND status='pending'""", self.scope).fetchone()
-        return self._left(settings, now, True) - waiting
+        """Urgent news still allowed today. One that waits or lost its urgency in an outage took its place too."""
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        raised, = self.db.execute("""
+            SELECT count(DISTINCT d.id) FROM bot_delivery d JOIN bot_cards c ON c.delivery=d.id
+            JOIN assessments a ON a.assessment_id=c.assessment_id
+            WHERE d.project=? AND d.recipient=? AND d.queued>=? AND json_extract(a.snapshot,'$.urgent')""",
+            (*self.scope, start)).fetchone()
+        return min(self._left(settings, now, True), settings["urgent_limit"] - raised)
 
     def tick(self, *, at):
-        # What could not be sent at once is no longer urgent. It comes quietly with the next digest.
+        # What could not be sent at once, or is over a lowered limit, is no longer urgent. It comes quietly with the next digest.
+        settings = json.loads(self._settings()["settings"])
+        full = self._left(settings, moment(at).astimezone(self.zone()), True) == 0
         with self.db:
             self.db.execute("""UPDATE bot_delivery SET urgent=0 WHERE project=? AND recipient=? AND urgent
-                               AND status='pending' AND queued<?""", (*self.scope, moment(at).timestamp() - LATE))
+                               AND status='pending' AND (? OR queued<?)""", (*self.scope, full, moment(at).timestamp() - LATE))
         super().tick(at=at)
 
     def changes(self, rows, at):

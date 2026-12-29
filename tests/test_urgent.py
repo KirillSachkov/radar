@@ -2,6 +2,7 @@
 import unittest
 
 from radar import service
+from radar.events import moment
 from tests.test_desk import Stand, at
 
 
@@ -70,6 +71,27 @@ class UrgentTests(Stand):
         self.tick(at("18:01"))
         self.assertIn("Atlas", self.wire.sent()[-1]["text"])
 
+    def test_unanswered_cards_end_the_checks_of_the_day_too(self):
+        self.command("/urgent 5", at("11:00"))
+        self.model.urgent, self.model.fail = dict(self.story, also=[]), "card"
+        for hour in (12, 13, 14):
+            self.feed("feed:a", at(f"{hour}:00"), f"Atlas ломается, часть {'я' * hour}")
+            for minute in (12, 24, 50):
+                self.tick(at(f"{hour}:{minute}"))
+        self.assertEqual(self.stages("urgent"), 2)
+
+    def test_a_card_over_a_lowered_limit_comes_with_the_digest(self):
+        self.model.urgent = dict(self.story, also=[])
+        self.feed("feed:a", at("14:00"), "Atlas отзывает ключи")
+        for clock in ("14:12", "14:24"):
+            self.now = at(clock)
+            service.desk_step(self.desk, self.bot, self.now, ideas=0)
+        self.command("/urgent 0", at("14:25"))
+        self.model.urgent = None
+        self.bot.tick(at=at("14:26"))
+        self.tick(at("18:01"))
+        message, = [m for m in self.wire.sent() if "Atlas отключает" in m["text"]]
+        self.assertTrue(message["disable_notification"])
 
     def test_an_outage_neither_exceeds_the_limit_nor_loses_the_news(self):
         self.model.urgent = dict(self.story, also=[])
@@ -78,6 +100,8 @@ class UrgentTests(Stand):
             for minute in (12, 24):
                 self.now = at(f"{hour}:{minute}")
                 service.desk_step(self.desk, self.bot, self.now, ideas=0)
+                with self.bot.db:       # The bot runs, Telegram does not answer
+                    self.bot.db.execute("UPDATE bot_delivery SET urgent=0 WHERE queued<?", (moment(self.now).timestamp() - 1800,))
         self.assertEqual(self.stages("urgent"), 2)
         self.model.urgent = None
         self.bot.tick(at=at("17:00"))
@@ -117,6 +141,21 @@ class ChatTests(Stand):
         self.feed("feed:a", at("12:00"), "Рецепт супа")
         self.tick(at("12:20"))
         self.assertIn("повлияли на новостей: 1", self.command("/marks", at("12:21"))["text"])
+
+    def test_a_mark_that_held_news_back_is_not_shown_once_the_news_came(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        button = self.wire.sent()[-1]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+        self.command(button, at("10:05"), callback="1", message=dict(message_id=1))
+        self.feed("feed:a", at("11:00"), "Вышел Beam 3")
+        self.feed("feed:a", at("17:00"), "Beam для команд")
+        self.model.garbage["choice"] = '{"stories":[],"repeats":[],"left":[{"n":1,"why":"не сейчас","mark":"m1"}]}'
+        self.tick(at("18:01"))
+        self.assertIn("Повлияла отметка", self.command("/marks", at("18:02"))["text"])
+        self.model.garbage.clear()
+        self.tick(at("10:00", 30))
+        self.assertIn("<b>Вышел Beam", self.wire.sent()[-1]["text"])
+        self.assertNotIn("Повлияла отметка", self.command("/marks", at("10:05", 30))["text"])
 
 
 if __name__ == "__main__":
