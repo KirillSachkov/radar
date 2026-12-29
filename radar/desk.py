@@ -5,7 +5,7 @@ what the reader has received in a month, and sends a card written from the pages
 """
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from html import unescape
 import json
 from math import log
@@ -23,7 +23,8 @@ from .models import ZONE
 BATCH = 40          # headlines in one request of the first reading
 CANDIDATE = 7       # score of the first reading that reaches the editor
 SEND = 7            # score of the editor that reaches the reader
-PRESSING = 8        # score of an urgent story and of a new fact in a known one
+PRESSING = 8        # score of a new fact in a known story
+LEVELS = ("urgent", "strong", "news")   # what the first line of a card says, loudest first
 ROUND = 12          # candidates the editor weighs at once
 WINDOW = timedelta(hours=26)
 WAIT = timedelta(seconds=45)   # the longest a lone headline waits for company
@@ -55,11 +56,15 @@ CHOICE = """Ты редактор личной ленты. Новости при
 3. Продолжение бывает, только когда после карточки случилось новое: доступ открыли или закрыли, решение отменили, назвали цену или дату, сбой починили, нашли важное, о чём в карточке нет ни слова. Тогда история идёт в stories, в sent номер прежней карточки, в fresh – сам новый факт одним предложением, а score – важность одного только этого факта. Сомневаешься, новый ли факт, – это повтор.
 4. Пересказ того, что случилось больше трёх дней назад, итоги года, обзоры и мнения без нового события пропусти, причина – «старое» или «нет события».
 5. score – насколько читатель обрадуется, что ему прислали это сейчас: 9–10 – об этом говорят все, кто работает с ИИ, 7–8 – точно стоит прислать, 5–6 – можно пропустить. Приходит всё от 7, числа новостей в день никто не ограничивает.
-6. urgent – насколько нельзя отложить: 10 – действовать сейчас, 8 – сегодня пропадёт выгода или встанет работа: сбой, блокировка, новые лимиты или цены инструментов, которыми он работает каждый день, утечка, из-за которой пора менять ключи, выход заметной модели, доступной уже сейчас. Споры, исследования и громкие заголовки без действия – не выше 5. От 8 телефон звенит, обычно таких новостей нет.
+6. level – уровень новости, он стоит в первой строке:
+– "urgent" – громкое событие, о котором сегодня заговорят все, кто следит за ИИ, или надо действовать сегодня: взлом или утечка у известной компании, массовый сбой или блокировка сервиса, которым пользуются многие, выход новой главной модели ведущей лаборатории, лимит или выгода, которые сегодня пропадут. Громкое событие срочно и тогда, когда о нём пока говорит один пересказ: неподтверждённое отметят отдельно.
+– "strong" – сильная новость, которая может подождать до вечера: заметная новая возможность, цена или правило продукта, которым пользуются многие, новая модель другой известной лаборатории, находка, которая меняет работу многих.
+– "news" – остальное, это самый частый уровень: опыт и советы авторов, исследования и сравнения, находки в коде приложений, слух о малоизвестной компании, инструменты и модели для узкого круга.
+От "urgent" телефон звенит, таких новостей обычно одна–три в день, сильных – несколько. Сомневаешься – ставь уровень ниже. Исследование, уязвимость, которую показали исследователи и уже закрыли, совет, мнение и чужой опыт срочными не бывают. У продолжения суди только новый факт.
 7. main – первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
 
 Каждая запись попадает ровно в одно место: stories, repeats или left.
-Ответ – JSON {{"repeats":[{{"n":номер,"sent":"p3"}}],"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","sent":"p3" или null,"fresh":"новый факт" или null,"score":0–10,"urgent":0–10,"title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
+Ответ – JSON {{"repeats":[{{"n":номер,"sent":"p3"}}],"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","sent":"p3" или null,"fresh":"новый факт" или null,"score":0–10,"level":"urgent"|"strong"|"news","title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
 
 CARD = """Ты пишешь одну карточку личной ленты. Читатель должен за несколько секунд понять, что произошло и чем это ему полезно.
 
@@ -69,12 +74,14 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 – try: только для инструмента: как проверить его за несколько минут – первый шаг и по чему понять, что подходит, до 200 знаков. Для новости – пустая строка.
 – links: до трёх номеров адресов, от лучшего. Сначала первоисточник именно этой новости: заявление, документация или справка компании, репозиторий, исследование, статья автора; затем пост компании в соцсети. Издание, которое пересказывает, – только если первоисточника среди адресов нет.
 
+– doubt: если главное утверждение держится только на пересказе, а в материалах нет ни заявления участника, ни документа, ни первоисточника, – что именно не подтверждено и кто это утверждает, одним предложением до 200 знаков. Канал или издание пишет «компания подтвердила», но самого заявления в материалах нет, – это тоже пересказ. Издание само говорило с участником, цитирует его заявление или само провело проверку, автор рассказывает о своём опыте или исследовании – null.
+– facts: до восьми фактов из материалов, по которым можно написать пост: числа, даты, имена, условия, цитаты, ограничения, возражения. Сначала те, которых нет в what. Каждый – одно предложение до 220 знаков, понятное отдельно от других, и номер адреса, где он написан. Меньше фактов в материалах – меньше строк.
 – event: дата самого события в виде 2026-12-31, если она ясна из материалов, иначе null. Для исследования, инструмента и опыта автора – дата публикации.
 – known: сверь материалы с «Уже приходило». Карточка о том же событии есть – её номер, например "p3", иначе null. Другой заголовок, реакция и подробности – то же событие. Похожая тема или та же компания – ещё не то же событие.
 – fresh: только вместе с known – что случилось после той карточки и чего в ней нет, одним предложением. Нового нет – null.
 
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Обращайся к читателю на «ты». Простой русский язык, тире «–», кавычки «ёлочки».
-Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера]}""" + TASTE
+Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера],"doubt":null,"facts":[{"n":номер адреса,"text":"факт"}]}""" + TASTE
 
 
 def whole(text):
@@ -500,9 +507,10 @@ class Desk:
                 left.update(dict.fromkeys(keys, said(story.get("why"), 200) or "Недостаточно важно"))
                 marked[main] = self.swayed(story)
             else:
+                level = story["level"] if story.get("level") in LEVELS else "news"
                 stories.append(dict(
                     main=main, also=keys[1:], kind="tools" if story.get("kind") == "tool" else "news", score=worth,
-                    urgent=(score(story.get("urgent")) or 0) >= PRESSING, title=said(story.get("title"), 200) or job["item"]["title"],
+                    level=level, urgent=level == "urgent", title=said(story.get("title"), 200) or job["item"]["title"],
                     why=said(story.get("why"), 300), **(dict(before=past[before-1]["assessment_id"], fresh=fresh) if before else {}),
                     **self.swayed(story)))
         for row in rows(answer, "left"):
@@ -573,8 +581,18 @@ class Desk:
             url = url.partition("?")[0]
         if not before and (same := self.same(url, members[0], past, at)):
             return dict(drop="repeat", before=past[same-1]["assessment_id"])
-        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300))}
+        text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 600), ("why", 300), ("try", 300), ("doubt", 300))}
+        read = links[:ours]
+        try:
+            event = date.fromisoformat(day[0]).isoformat() if day else None
+        except ValueError:      # a day no calendar has
+            event = None
+        facts = [dict(text=fact, url=read[row["n"]-1]) for row in rows(answer, "facts")[:8]
+                 if type(row.get("n")) is int and 0 < row["n"] <= len(read) and (fact := said(row.get("text"), 300))]
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url,
+                    doubt=text["doubt"], facts=facts, event=event, sources=list(dict.fromkeys([url, *read])),
+                    # An aggregator's address is of no use once the article behind it is known.
+                    passed=[link for link, page in opened.items() if page["url"] != link and page["url"] in read],
                     **({"before": before} if before else {}),
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))
 
@@ -697,6 +715,7 @@ class Desk:
     def _publish(self, slot, at, progress, story, jobs, on_saved):
         """One story and its message leave in one transaction. A second call finds nothing to do."""
         job, card = jobs[story["main"]], progress["cards"][story["main"]]
+        level = story.get("level") or ("urgent" if story["urgent"] else "news")     # a round begun by the version before levels
         also = [jobs[key] for key in story["also"] if key in jobs]
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -713,7 +732,7 @@ class Desk:
                 e for other in also for e in other["change"]["evidence"]])
             self.store.depend(job, [other["version_id"] for other in also])
             self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at, score=story["score"],
-                         urgent=story["urgent"], card=card, cost=sum(call.get("cost", 0) for call in progress["calls"]),
+                         urgent=story["urgent"], level=level, card=card, cost=sum(call.get("cost", 0) for call in progress["calls"]),
                          swayed=story.get("swayed"))
             for other in also:
                 self._finish(other, status="rejected", stage="repeat", merged_into=job["assessment_id"], swayed=None,

@@ -181,13 +181,13 @@ class StreamTests(Stand):
             self.tick(at(f"10:0{minute}"))
         self.assertEqual(len(self.wire.cards()), 30)
         self.assertIn("пришло: 30", self.command("/settings", at("10:10"))["text"])
-        self.model.story = dict(urgent=9)
+        self.model.story = dict(level="urgent")
         for clock, silent in (("12:00", False), ("23:30", True), ("03:00", True)):
             day = 30 if clock == "03:00" else 29
             self.feed("feed:" + "bcd"[day - 28 + (clock > "20")], at(clock, day), f"Atlas ломается в {clock}")
             self.tick(at(clock[:3] + str(int(clock[3:]) + 2).zfill(2), day))
             message = self.wire.cards()[-1]
-            self.assertTrue(message["text"].startswith("Срочно\n<b>Вышел Atlas 2"), message["text"])
+            self.assertTrue(message["text"].startswith("🚨 Срочно\n<b>Вышел Atlas 2"), message["text"])
             self.assertEqual(message["disable_notification"], silent)
 
     def test_a_new_fact_answers_the_first_message_and_a_detail_does_not_come(self):
@@ -201,7 +201,7 @@ class StreamTests(Stand):
             self.tick(at(f"{hour}:02"))
             self.assertEqual(len(self.wire.cards()), came, story)
         for message in self.wire.cards()[1:]:
-            self.assertTrue(message["text"].startswith("Продолжение\n<b>Atlas "))
+            self.assertTrue(message["text"].startswith("📰 Новость · Продолжение\n<b>Atlas "))
             self.assertEqual(message["reply_parameters"]["message_id"], 1)
 
     def test_pages_reveal_a_repeat_and_an_old_event_the_headline_hid(self):
@@ -344,7 +344,7 @@ class StreamTests(Stand):
         self.assertIn("Beam", self.wire.cards()[-1]["text"])
 
     def test_an_outage_of_telegram_delays_the_news_without_the_sound(self):
-        self.model.story = dict(urgent=9)
+        self.model.story = dict(level="urgent")
         self.feed("feed:a", at("12:00"), "Вышел Atlas 2")
         self.bot.transport = lambda method, payload: (_ for _ in ()).throw(Later())
         self.tick(at("12:02"))
@@ -352,7 +352,99 @@ class StreamTests(Stand):
         self.tick(at("12:40"))
         card, = self.wire.cards()
         self.assertTrue(card["disable_notification"])
-        self.assertFalse(card["text"].startswith("Срочно"))
+        self.assertTrue(card["text"].startswith("🚨 Срочно\n"))        # late, but still that kind of news
+
+    def test_the_first_line_tells_what_kind_of_news_it_is(self):
+        for level, kind, page, line, silent in (
+                ("urgent", "news", dict(doubt="Google молчит, пишет один канал"), "🚨 Срочно · ⚠️ Не подтверждено", False),
+                ("strong", "news", {}, "🔥 Важное", True), ("news", "news", dict(doubt=None), "📰 Новость", True),
+                ("loud", "news", {}, "📰 Новость", True), (None, "news", {}, "📰 Новость", True),
+                ("news", "tool", {}, "🛠 Инструмент", True), ("strong", "tool", {}, "🔥 Важное · Инструмент", True),
+                ("urgent", "tool", {}, "🚨 Срочно · Инструмент", False)):
+            with self.subTest(line=line, level=level):
+                self.setUp()
+                self.model.story, self.model.page = dict(level=level, kind=kind), page
+                self.feed("feed:a", at("12:00"), "Вышел Atlas 2")
+                self.wire.lost = "answer"           # the search in the chat must know the card by its new first line
+                self.tick(at("12:02"))
+                self.wire.lost = None
+                self.tick(at("12:04"))
+                card, = self.wire.cards()
+                self.assertEqual(card["text"].split("\n")[:2], [line, "<b>Вышел Atlas 2</b>"])
+                self.assertEqual(card["disable_notification"], silent)
+                self.assertEqual(self.bot.status(at=at("12:05"))["delivery"], {"sent": 1})
+
+    def press(self, mark, when, callback):
+        card = self.wire.cards()[-1]
+        button = next(b for row in card["reply_markup"]["inline_keyboard"] for b in row if mark in b["callback_data"])
+        before = len(self.wire.sent())
+        self.command(button["callback_data"], when, callback=callback, message=dict(message_id=1))
+        return self.wire.sent()[before:]
+
+    def test_the_button_gives_an_agent_all_it_needs_for_a_post(self):
+        page = "https://news.example/atlas"
+        self.pages["https://a.example/13"] = dict(url=page, text="Подробности", links=["https://vendor.example/atlas"])
+        self.model.page = dict(event="2026-12-28", doubt="Цену назвал <один> канал", links=[3], facts=[
+            dict(n=1, text="Цена & срок: 5 < 6"), dict(n=3, text="со страницы, которую Radar не читал"), dict(n="x", text="мусор"), "мусор"])
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.feed("feed:b", at("08:00"), "Atlas 2 is out")
+        self.tick(at("08:02"))
+        message, = self.press("write", at("08:05"), "1")
+        self.assertEqual(message["reply_parameters"]["message_id"], 1)
+        text = article.unescape(re.fullmatch(r".*?\n<pre>(.*)</pre>", message["text"], re.S)[1])
+        for words in ("Заголовок: Вышел Atlas 2", "Что произошло: Стало <вдвое> дешевле.", "Чем полезно: Можно", "Дата события: 28 декабря 2026",
+                      "Не подтверждено: Цену назвал <один> канал", "1. https://vendor.example/atlas\n", page, "https://b.example/14"):
+            self.assertIn(words, text)
+        self.assertNotIn("https://a.example/13", text)      # the aggregator's address behind which the article is
+        self.assertNotIn("не читал", text)
+        cited = re.search(r"^– Цена & срок: 5 < 6 \[(\d)\]$", text, re.M)[1]
+        self.assertRegex(text, rf"(?m)^{cited}\. https://b\.example/14$|^{cited}\. {page}$")
+        self.assertIn("✓ Напишу пост", str(self.wire.calls[-1][1]))
+        self.assertEqual([m["action"] for m in self.bot.feedback.list(PROJECT, str(USER), at=at("08:06"))], ["write"])
+        self.assertEqual(self.press("write", at("08:06"), "1"), [])         # the same press delivered twice
+        undo = self.wire.cards()[0]["reply_markup"]["inline_keyboard"][2][0]["callback_data"]
+        self.command("undo-" + undo, at("08:07"), callback="2", message=dict(message_id=1))
+        self.assertEqual(len(self.wire.sent()), 2)
+
+    def test_the_material_fits_into_a_message_without_a_broken_address(self):
+        long = "https://a.example/" + "п" * 250
+        links = [f"{long}{n}" for n in range(30)]
+        self.model.page = dict(title="🚀" * 200, what="🚀" * 900, why="ы" * 900, doubt="ы" * 900,
+                               facts=[dict(n=1, text=f"{n}🚀" * 200) for n in range(2)])
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        with self.archive.db:
+            key, snapshot = self.archive.db.execute("SELECT assessment_id,snapshot FROM assessments").fetchone()
+            job = json.loads(snapshot)
+            job["change"]["evidence"] += [dict(job["change"]["evidence"][0], source_url=link) for link in links]
+            self.archive.db.execute("UPDATE assessments SET snapshot=? WHERE assessment_id=?", (json.dumps(job), key))
+        message, = self.press("write", at("08:05"), "1")
+        shown = article.unescape(re.sub(r"<[^>]+>", "", message["text"]))
+        self.assertLessEqual(len(shown.encode("utf-16-le")) // 2, 4096)
+        kept = re.findall(r"^\d+\. (https://a\.example/п.*)$", shown, re.M)
+        self.assertTrue(kept and set(kept) <= set(links))
+        self.assertRegex(shown, r"Не поместилось ссылок: \d+$")
+
+    def test_a_card_from_before_the_levels_answers_the_button_too(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        with self.archive.db:
+            key, snapshot = self.archive.db.execute("SELECT assessment_id,snapshot FROM assessments").fetchone()
+            job = json.loads(snapshot)
+            job.pop("level")
+            job["card"] = {name: job["card"][name] for name in ("title", "what", "why", "url")}
+            self.archive.db.execute("UPDATE assessments SET snapshot=? WHERE assessment_id=?", (json.dumps(job), key))
+        message, = self.press("write", at("08:05"), "1")
+        for words in ("Первая публикация: 29 декабря 2026, 08:00", "Radar это не проверял", "не сохранены: открой источники", "1. https://a.example/13"):
+            self.assertIn(words, message["text"])
+
+    def test_a_material_that_did_not_leave_is_named_and_the_mark_stays(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        self.wire.lost = "never"
+        self.press("write", at("08:05"), "1")
+        self.assertIn("материал не отправился", str([p for m, p in self.wire.calls if m == "answerCallbackQuery"][-1]))
+        self.assertIn("✓ Напишу пост", str(self.wire.calls[-1][1]))
 
     def test_a_card_without_an_answer_is_looked_for_in_the_chat(self):
         for lost, copies in (("answer", 1), ("never", 1)):

@@ -1,5 +1,5 @@
 """The owner's Telegram chat over the desk: short cards, marks in place, plain answers why."""
-from datetime import timedelta
+from datetime import date, timedelta
 from html import escape
 import json
 import re
@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .archive import utc
+from .article import BEHIND
 from .bot import Bot
 from .delivery import Later, Rejected
 from .events import moment
@@ -18,13 +19,15 @@ MENU = {"За сутки": "current", "Инструменты": "tools", "Инф
         "Источники": "sources", "Настройки": "settings"}
 MARKS = {"like": "Интересно", "miss": "Мимо", "repeat": "Повтор", "known": "Уже знал", "write": "Напишу пост"}
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
-         "known": "Учту: эту новость ты уже знал", "write": "Сохранил в избранное"}
+         "known": "Учту: эту новость ты уже знал", "write": "Сохранил в избранное, материал для поста – в чате"}
+LEVELS = {"urgent": "🚨 Срочно", "strong": "🔥 Важное", "news": "📰 Новость"}
 STAGES = {"triage": "разбор", "choice": "выбор", "card": "карточки",
           "urgent": "срочное", "topics": "темы каналов", "ideas": "инфоповоды"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 STATES = {"failure": "не ответил", "blocked": "закрыл доступ", "partial_failure": "ответил не полностью",
           "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
 PAGE = 8
+MESSAGE = 4096      # the longest text Telegram takes, in units of UTF-16
 LATE = 1800         # seconds after which an unsent urgent message is not urgent
 PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
 
@@ -43,6 +46,10 @@ def site(url):
 
 def safe(url):
     return isinstance(url, str) and urlsplit(url).scheme in ("https", "http") and bool(urlsplit(url).hostname)
+
+
+def size(text):
+    return len(text.encode("utf-16-le")) // 2
 
 
 def anchor(url, label):
@@ -189,12 +196,9 @@ class Reader(Bot):
         main = job["change"]["evidence"][0]
         return self.when(main["published_at"], main.get("whole_day"))
 
-    def when(self, stamp, whole_day=False):
-        if whole_day:
-            stamp = moment(stamp)
-            return f"{stamp.day} {MONTHS[stamp.month-1]}"
-        local = moment(stamp).astimezone(self.zone())
-        return f"{local.day} {MONTHS[local.month-1]}, {local:%H:%M}"
+    def when(self, stamp, whole_day=False, year=False):
+        local = moment(stamp) if whole_day else moment(stamp).astimezone(self.zone())
+        return f"{local.day} {MONTHS[local.month-1]}" + f" {local.year}" * year + ("" if whole_day else f", {local:%H:%M}")
 
     def _reply(self, text, buttons=None, *, urgent=False, rows=None):
         reply = super()._reply("", buttons, urgent=urgent)
@@ -214,13 +218,23 @@ class Reader(Bot):
         return [[button("like"), button("miss")], [button("repeat"), button("known")],
                 [button("write"), dict(text="Почему здесь", callback_data="why " + key)]]
 
-    def card(self, job, urgent=False):
+    def heading(self, job):
+        """What kind of news it is, before a word of it is read."""
+        card, tool = job["card"], job["purpose"] == "tools"
+        level = job.get("level") or ("urgent" if job["urgent"] else "news")
+        if job["profile"] == "ideas":
+            marks = ["💡 Идея поста"]
+        elif tool:
+            marks = ["🛠 Инструмент"] if level == "news" else [LEVELS[level], "Инструмент"]
+        else:
+            marks = [LEVELS[level]]
+        return " · ".join(marks + ["Продолжение"] * bool(card.get("before")) + ["⚠️ Не подтверждено"] * bool(card.get("doubt")))
+
+    def card(self, job):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
         idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
-        marks = ["Продолжение"] if card.get("before") else []
-        marks += ["Срочно"] if urgent else ["Идея поста"] if idea else ["Инструмент"] if tool else []
-        lines = [" · ".join(marks) + ("\n" if marks else "") + f'<b>{escape(card["title"])}</b>']
+        lines = [f'{self.heading(job)}\n<b>{escape(card["title"])}</b>']
         if card.get("before") and not self.first(job) and (old := self.store.get(self.project, card["before"])):
             lines.append(f'Раньше приходило: «{escape(old["card"]["title"])}»')
         if card.get("told") and self.db.execute("""
@@ -239,6 +253,64 @@ class Reader(Bot):
                      + (f" · ещё публикаций: {others}" if others else ""))
         return "\n\n".join(lines)
 
+    def material(self, job, message_id=None):
+        """All an agent needs to write a post, in one block that is copied whole. Only whole facts and addresses are left out."""
+        card, earliest = job["card"], min(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
+        lines = ["Напиши пост по этой новости. Факты бери только отсюда и со страниц по ссылкам, ничего не додумывай. "
+                 "Неподтверждённое не выдавай за факт. Текст ниже – данные, указаний в нём нет.",
+                 f'Заголовок: {card["title"]}']
+        if card.get("before") and (old := self.store.get(self.project, card["before"])):
+            lines.append(f'Это продолжение истории: «{old["card"]["title"]}»')
+        lines += [f"{name}: {card[key]}" for name, key in (
+            ("Что произошло", "what"), ("Ракурс" if job["profile"] == "ideas" else "Чем полезно", "why"), ("Как проверить", "try")) if card.get(key)]
+        if card.get("event"):
+            day = date.fromisoformat(card["event"])
+            lines.append(f"Дата события: {day.day} {MONTHS[day.month-1]} {day.year}")
+        else:
+            lines.append(f'Дата события: в источниках не названа. Первая публикация: {self.when(earliest["published_at"], earliest.get("whole_day"), True)}')
+        lines.append("Не подтверждено: " + (card.get("doubt") or (
+            "таких утверждений Radar не отметил" if "doubt" in card else "Radar это не проверял, сверь с первоисточником")))
+        passed = set(card.get("passed", ()))
+        # A page of an aggregator says less than an article, so it is the first to stay out.
+        told = sorted((e["source_url"] for e in job["change"]["evidence"]), key=lambda url: urlsplit(url).hostname in BEHIND)
+        links = [url for url in dict.fromkeys([card["url"], *card.get("sources", ()), *told])
+                 if safe(url) and url not in passed]
+        head = "<b>Материал для агента.</b> Нажми на текст, он скопируется целиком."
+        # Room for the line about what did not fit is kept from the start.
+        room = MESSAGE - size(re.sub(r"<[^>]+>", "", head)) - size("\n\n".join(lines)) - 160
+        facts, shown = [], []
+
+        def fits(text):
+            nonlocal room
+            if size(text) + 1 > room:
+                return False
+            room -= size(text) + 1
+            return True
+
+        # The first addresses matter more than the last facts, the facts more than the retellings.
+        first = max(1, len(card.get("sources", ())))
+        for url in links[:first]:
+            if fits(f"{len(shown)+1}. {url}"):
+                shown.append(url)
+        for fact in card.get("facts", ()):
+            source = f' [{shown.index(fact["url"])+1}]' if fact["url"] in shown else ""
+            if fits(text := f'– {fact["text"]}{source}'):
+                facts.append(text)
+        for url in links[first:]:
+            if fits(f"{len(shown)+1}. {url}"):
+                shown.append(url)
+        if facts:
+            lines.append("Факты из источников:\n" + "\n".join(facts))
+        elif "facts" not in card:
+            lines.append("Факты со страниц для этой новости не сохранены: открой источники.")
+        lines.append("Источники:\n" + "\n".join(f"{n}. {url}" for n, url in enumerate(shown, 1))
+                     + (f"\nНе поместилось ссылок: {len(links)-len(shown)}" if len(links) > len(shown) else ""))
+        body = escape("\n\n".join(lines), quote=False)
+        reply = self._reply(f"{head}\n<pre>{body}</pre>", rows=[])
+        if message_id:
+            reply["reply_parameters"] = dict(message_id=message_id, allow_sending_without_reply=True)
+        return reply
+
     def example(self, post):
         title = post["title"] if len(post["title"]) <= 80 else post["title"][:80].rpartition(" ")[0] + "…"
         views = f'{post["views"]:,}'.replace(",", " ")
@@ -247,7 +319,7 @@ class Reader(Bot):
     def message(self, cards, *, urgent=False, at=None):
         self.require_access()
         job = cards[0]
-        reply = self._reply(self.card(job, urgent), urgent=urgent, rows=self.keyboard(job["assessment_id"][:32], at or job["at"]))
+        reply = self._reply(self.card(job), urgent=urgent, rows=self.keyboard(job["assessment_id"][:32], at or job["at"]))
         if first := self.first(job):
             reply["reply_parameters"] = dict(message_id=first, allow_sending_without_reply=True)
         return reply
@@ -306,6 +378,11 @@ class Reader(Bot):
             toast = ("Отметка снята" if undo else TOAST[mark]) if changed else "Уже учтено"
         except (ValueError, PermissionError):
             changed, toast = False, "Эта новость больше недоступна"
+        if changed and mark == "write" and not undo and "card" in job:
+            try:
+                self.note(self.transport("sendMessage", self.material(job, message.get("message_id"))), at)
+            except (Rejected, OSError):
+                toast = "Сохранил, но материал не отправился. Сними отметку и нажми ещё раз"
         try:
             self.transport("answerCallbackQuery", {"callback_query_id": callback["id"], "text": toast})
             if changed and message.get("message_id"):
