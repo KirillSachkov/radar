@@ -5,7 +5,7 @@ from http.client import HTTPException
 import json
 import re
 import time
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from .source_transport import Restricted, destination, https
 
@@ -14,6 +14,7 @@ TECHMEME = "www.techmeme.com"
 HEADERS = {"user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0 Safari/537.36",
            "accept": "text/html,application/xhtml+xml", "accept-language": "en,ru;q=0.8"}
 LIMIT = 3 * 1024 * 1024
+LINKS, ADDRESS = 60, 300      # links kept from a page and the longest of them
 SKIP = {"script", "style", "noscript", "nav", "footer", "header", "aside", "form", "svg", "template", "button"}
 BLOCKS = {"p", "li", "h1", "h2", "h3", "blockquote", "pre", "td"}
 
@@ -29,14 +30,15 @@ class Page(HTMLParser):
         if tag == "meta" and attrs.get("property", attrs.get("name")) in ("og:description", "description"):
             self.about = self.about or (attrs.get("content") or "").strip()
         if tag in SKIP:
-            self.hidden.append(tag)
+            if len(self.hidden) < 100:
+                self.hidden.append(tag)
         elif not self.hidden and tag in BLOCKS:
             self.close_block()
             self.block = []
-        elif not self.hidden and tag == "a":
+        elif not self.hidden and tag == "a" and len(self.links) < LINKS:
             try:
                 link = urljoin(self.url, attrs.get("href") or "")
-                if urlsplit(link).scheme == "https" and link not in self.links:
+                if urlsplit(link).scheme == "https" and len(link) <= ADDRESS and link not in self.links:
                     self.links.append(link)
             except ValueError:
                 pass
@@ -64,7 +66,7 @@ def request(url, deadline, *, method="GET", body="", headers=HEADERS):
     for _ in range(5):
         host, address = destination(url, None, None, deadline)
         parts = urlsplit(url)
-        path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        path = quote((parts.path or "/") + ("?" + parts.query if parts.query else ""), safe="/%:@!$&'()*+,;=~?[]")
         status, answer, data = https(dict(method=method, path=path, body=body, headers=headers),
                                      host, address, deadline - time.monotonic(), LIMIT)
         if status in (301, 302, 303, 307, 308) and answer.get("location"):
@@ -75,9 +77,11 @@ def request(url, deadline, *, method="GET", body="", headers=HEADERS):
         kind = answer.get("content-type", "")
         charset = re.search(r"charset=([\w-]+)", kind)
         try:
-            return url, kind, data[:LIMIT].decode(charset[1] if charset else "utf-8", "replace")
-        except LookupError:
-            return url, kind, data[:LIMIT].decode("utf-8", "replace")
+            text = data[:LIMIT].decode(charset[1] if charset else "utf-8", "replace")
+        except (LookupError, ValueError):
+            text = data[:LIMIT].decode("utf-8", "replace")
+        # Some encodings yield half of a pair, which no request or database can hold.
+        return url, kind, text.encode("utf-8", "replace").decode()
     raise Restricted("request_limit")
 
 
@@ -126,10 +130,13 @@ def read(url, *, timeout=25, limit=7000):
         if "html" not in kind:
             return found
         page = Page(final)
-        page.feed(text)
+        for start in range(0, len(text), 65536):
+            if time.monotonic() > deadline:
+                break
+            page.feed(text[start:start+65536])
         page.close_block()
         body = "\n".join(page.lines)
-        found.update(text=(page.about + "\n" + body if page.about else body)[:limit], links=page.links[:60])
+        found.update(text=(page.about + "\n" + body if page.about else body)[:limit], links=page.links)
     except (OSError, HTTPException, ValueError, AssertionError):
         pass
     return found

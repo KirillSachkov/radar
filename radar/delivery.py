@@ -1,5 +1,6 @@
 """Transactional handoff from the editor to one recipient's outbox."""
 import json
+import re
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -15,6 +16,10 @@ class Rejected(Exception):
     """Telegram explicitly rejected the request before accepting the message."""
 
 
+class Later(Rejected):
+    """The message did not reach Telegram at all. The same card may go out on a later pass."""
+
+
 DEFAULTS = dict(timezone="Europe/Moscow", slots=["10:00", "18:00"],
                 quiet=["23:00", "09:00"], digest_limit=5, urgent_limit=2)
 
@@ -25,8 +30,11 @@ def validate(options):
         raise ValueError("Проверьте расписание и лимиты")
     ZoneInfo(options["timezone"])
     for value in [*options["slots"], *options["quiet"]]:
-        if time.fromisoformat(value).strftime("%H:%M") != value:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
             raise ValueError("Время в формате ЧЧ:ММ")
+    for value in options["slots"]:
+        if quiet(options, time.fromisoformat(value)):
+            raise ValueError(f'{value} попадает в тишину {"–".join(options["quiet"])}, подборка не придёт')
     return options
 
 
@@ -250,6 +258,8 @@ class Delivery:
                     status = "sent" if type(message_id) is int else "unknown"
                 except PermissionError:
                     status = "revoked"
+                except Later:
+                    status = "pending"
                 except Rejected:
                     status = "failed"
                 except OSError:
@@ -258,3 +268,5 @@ class Delivery:
                     self.db.execute("""
                         UPDATE bot_delivery SET status=?, message_id=? WHERE id=? AND status='sending'""",
                         (status, message_id, row["id"]))
+                if status == "pending":
+                    return

@@ -200,22 +200,27 @@ def desk(archive, name, options, folder, **replace):
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"), **replace)
 
 
-def desk_step(editor, bot, at):
+def desk_step(editor, bot, at, *, hold=False):
     """Review what came and edit the digest when its time has come. A pause also stops the spending on digests."""
     row = bot._settings()
     settings = json.loads(row["settings"])
-    slot = None if row["paused"] else current_slot(settings, moment(at).astimezone(bot.zone()))[0]
+    slot = None if row["paused"] or hold else current_slot(settings, moment(at).astimezone(bot.zone()))[0]
     return editor.step(at, slot=slot and utc(slot.isoformat()), limit=settings["digest_limit"], on_saved=bot.on_saved)
+
+
+WARMUP = 300    # after a start the feeds are read first, then a digest may use up its slot
 
 
 def desk_consumer(path, name, options, folder):
     def run(stop):
         with Archive(path) as archive:
             editor, bot = desk(archive, name, options, folder), Reader(archive, name, options["recipient"], None)
+            started = time.monotonic()
             while not stop.is_set():
                 try:
-                    report = desk_step(editor, bot, iso(time.time()))
+                    report = desk_step(editor, bot, iso(time.time()), hold=time.monotonic() - started < WARMUP)
                 except Exception as exc:
+                    editor.rest(iso(time.time()))
                     # Collection must go on. The type is enough to find the place, the text may quote a source.
                     emit(dict(event="desk_error", project=name, kind=type(exc).__name__))
                 else:

@@ -2,12 +2,14 @@
 import json
 import re
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from radar import Archive, article, service
+from radar.delivery import Later
 from radar.desk import Desk
 from radar.models import Models, Route
 from radar.reader import Reader
@@ -24,7 +26,7 @@ def at(clock, day=29):
 class Model:
     """Scores by a word of the headline, chooses everything from 7, joins headlines about Atlas."""
     def __init__(self):
-        self.prompts, self.fail = [], None
+        self.prompts, self.fail, self.garbage = [], None, {}
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
@@ -33,6 +35,9 @@ class Model:
         system, user = (m["content"] for m in body["messages"])
         stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else "card"
         self.prompts.append((stage, system, user))
+        if stage in self.garbage:
+            return dict(choices=[dict(message=dict(content=self.garbage[stage]), finish_reason="stop")],
+                        usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
         if self.fail == stage:
             raise TimeoutError
         lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
@@ -190,6 +195,66 @@ class DeskTests(unittest.TestCase):
         self.feed("feed:a", at("17:00"), "Beam для голоса")
         self.tick(at("21:30"))
         self.assertEqual(len(self.wire.sent()), 1)
+
+    def test_a_refused_connection_or_a_rate_limit_delays_the_digest_and_loses_nothing(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
+        self.bot.transport = lambda method, payload: (_ for _ in ()).throw(Later())
+        self.tick(at("10:00"))
+        self.bot.transport = self.wire
+        self.tick(at("10:01"))
+        self.assertEqual(len(self.wire.sent()), 2)
+
+    def test_cards_stuck_in_an_outage_do_not_push_out_the_next_digest(self):
+        self.bot.configure(digest_limit=1)
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.now = at("10:00")
+        service.desk_step(self.desk, self.bot, self.now)
+        self.feed("feed:a", at("17:00"), "Beam для голоса")
+        self.tick(at("18:00"))
+        self.assertEqual(len(self.wire.sent()), 2)
+
+    def test_a_useless_answer_is_asked_again(self):
+        for stage in ("choice", "card"):
+            for number, words in enumerate(('{"title": "обры', '{"error":"try later"}')):
+                with self.subTest(stage=stage, words=words):
+                    self.setUp()
+                    self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+                    self.model.garbage = {stage: words}
+                    self.assertEqual(self.tick(at("10:00"))["stopped"], "invalid")
+                    self.model.garbage = {}
+                    self.tick(at("10:06"))
+                    self.assertIn("Atlas", self.wire.sent()[-1]["text"])
+
+    def test_half_of_a_character_from_a_model_or_a_page_breaks_nothing(self):
+        self.model.garbage = {"triage": r'{"items":[{"n":1,"s":9,"why":"\ud83d"}]}'}
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("10:00"))
+        self.assertEqual(self.model.stages().count("triage"), 1)
+        self.assertEqual(len(self.wire.sent()), 1)
+
+    def test_a_slot_waits_for_the_first_news(self):
+        self.archive.grant(PROJECT, "feed:a")
+        self.tick(at("10:00"))
+        self.feed("feed:a", at("10:20"), "Вышел Atlas 2")
+        service.desk_step(self.desk, self.bot, at("10:20"), hold=True)
+        self.assertEqual(self.wire.sent(), [])
+        self.tick(at("10:30"))
+        self.assertEqual(len(self.wire.sent()), 1)
+
+    def test_time_inside_the_quiet_hours_is_refused_with_words(self):
+        self.assertIn("попадает в тишину", self.command("/schedule 23:30", at("12:00"))["text"])
+        self.assertIn("ЧЧ:ММ", self.command("/schedule утром", at("12:00"))["text"])
+        self.assertIn("10:00, 18:00", self.command("/settings", at("12:00"))["text"])
+
+    def test_a_page_of_links_is_read_in_time(self):
+        body = "<p>" + "Настоящий текст статьи о выпуске модели. " * 3 + "</p>"
+        text = body + "".join(f'<a href="/{n}">x</a>' for n in range(200_000)) + f'<a href="/{"x" * 5000}">y</a>'
+        with patch.object(article, "request", return_value=("https://a.example/", "text/html", text)):
+            started = time.monotonic()
+            page = article.read("https://a.example/")
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertIn("Настоящий", page["text"])
+        self.assertEqual(len(page["links"]), article.LINKS)
 
     def test_marks_change_the_card_in_place_and_reach_the_next_choice(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")

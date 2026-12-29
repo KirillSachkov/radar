@@ -18,13 +18,29 @@ install -d -o radar -g radar -m 700 /var/lib/radar /var/lib/radar/backup
 install -d -o radar -g radar $root/horizon
 install -d -o root -g radar -m 750 /etc/radar
 for file in collect bot; do [ -f /etc/radar/$file.env ] || { echo "Нет /etc/radar/$file.env"; exit 1; }; done
-[ "$SHA" = rollback ] && SHA=$(cat $root/previous)
+back=
+[ "$SHA" != rollback ] || { back=1; SHA=$(cat $root/previous); }
 release=$root/releases/$SHA
 [ -d "$release" ]
 [ -x $root/tools/bin/uv ] || { python3 -m venv $root/tools; $root/tools/bin/pip -q install uv==0.13.8; }
 as() { runuser -u radar -- env HOME=/var/lib/radar PATH=$root/tools/bin:/usr/bin:/bin RADAR_HORIZON_ROOT=$root/horizon "$@"; }
 cd "$release"
-as python3 scripts/build_horizon.py >/dev/null
+if [ -n "$back" ]; then
+    # The way back must not depend on the network.
+    as python3 -c 'from radar.horizon import verify_build; verify_build()'
+else
+    as python3 scripts/build_horizon.py >/dev/null
+fi
+now=$(readlink $root/current 2>/dev/null || true)
+apply() { as sh -c "set -a; . /etc/radar/collect.env; exec python3 -m radar.service --db $db $1 --config config/radar.json --external"; }
+restore() {
+    code=$?
+    [ $code -eq 0 ] && return
+    echo "Не вышло, возвращаю прежнюю версию" >&2
+    [ -n "$now" ] && cd "$now" && apply apply && systemctl start radar-collect radar-bot
+    exit $code
+}
+trap restore EXIT
 systemctl stop radar-bot radar-collect 2>/dev/null || true
 db=/var/lib/radar/radar.db
 command=init
@@ -32,8 +48,8 @@ if [ -f $db ]; then
     command=apply
     as python3 -m radar.service --db $db backup --to /var/lib/radar/backup/before-$(date +%Y%m%d-%H%M%S).db
 fi
-as sh -c "set -a; . /etc/radar/collect.env; exec python3 -m radar.service --db $db $command --config config/radar.json --external"
-now=$(readlink $root/current 2>/dev/null || true)
+apply $command
+trap - EXIT
 [ -z "$now" ] || [ "$now" = "$release" ] || basename "$now" > $root/previous
 ln -sfn "$release" $root/current
 cp deploy/radar-*.service deploy/radar-*.timer /etc/systemd/system/
@@ -41,7 +57,9 @@ systemctl daemon-reload
 systemctl enable -q radar-collect radar-bot radar-backup.timer
 systemctl restart radar-collect radar-bot radar-backup.timer
 sleep 8
-systemctl is-active radar-collect radar-bot
+for unit in radar-collect radar-bot; do
+    systemctl is-active -q $unit || { echo "$unit не работает: journalctl -u $unit"; exit 1; }
+done
 # Three versions are enough to go back.
 ls -1dt $root/releases/* | tail -n +4 | while read -r old; do
     [ "$old" = "$release" ] || [ "$(basename "$old")" = "$(cat $root/previous 2>/dev/null)" ] || rm -rf "$old"

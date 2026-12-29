@@ -49,6 +49,10 @@ class Reader(Bot):
     def hidden(self):
         return set()
 
+    def _left(self, settings, now, urgent):
+        # The desk already kept each digest within its size. Cards delayed by an outage come with the next one.
+        return super()._left(settings, now, True) if urgent else 1
+
     def changes(self, rows, at):
         # A withdrawn source removes the card itself, so the card is the evidence.
         return {row["change_id"]: cards[0]["change"] for row in rows if (cards := self._cards(row["id"]))}

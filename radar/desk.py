@@ -55,20 +55,32 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 Ответ – JSON {"title":"","what":"","why":"","link":номер}""" + TASTE
 
 
+def whole(text):
+    """Half of a surrogate pair fits neither a request nor the database."""
+    return text.encode("utf-8", "replace").decode()
+
+
 def plain(text, limit):
-    return " ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:limit]
+    return whole(" ".join(unescape(re.sub(r"<[^>]+>", " ", text or "")).split())[:limit])
+
+
+def address(url):
+    try:
+        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https") and bool(urlsplit(url).hostname)
+    except ValueError:
+        return False
 
 
 def said(value, limit):
     """Words of a model for a person. Escaping belongs to the chat."""
-    return " ".join(str(value or "").replace("—", "–").split())[:limit]
+    return whole(" ".join(str(value or "").replace("—", "–").split())[:limit])
 
 
 def parse(text):
     """The one JSON object of an answer, whatever the model put around it."""
     try:
         value = json.loads(text[text.index("{"):text.rindex("}")+1])
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -135,7 +147,8 @@ class Desk:
             text += "\n\nПоследние отметки читателя, они важнее описания:\n" + "\n".join(marks)
         return text
 
-    def _ask(self, models, stage, system, prompt, jobs, at, calls, context=""):
+    def _ask(self, models, stage, key, system, prompt, jobs, at, calls, context=""):
+        """An answer without its key is worth nothing: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
         reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + self.taste(at),
@@ -144,7 +157,12 @@ class Desk:
         calls.append(dict(reply, stage=stage))
         if reply["status"] not in ("ok", "invalid"):
             raise Paused(reply["status"])
-        return parse(value)
+        answer = parse(value)
+        if key not in answer:
+            if reply["status"] == "ok":
+                models.forget(reply["key"])
+            return {}
+        return answer
 
     # First reading
 
@@ -166,7 +184,7 @@ class Desk:
             published = content.get("published_at")
             title, text = plain(content.get("title"), 300), plain(content.get("text"), 400)
             if (key in known or not published or not start <= moment(published) <= moment(at)
-                    or not content.get("source_url") or not (title or text)):
+                    or not address(content.get("source_url")) or not (title or text)):
                 continue
             evidence = dict(source=row["source"], source_url=content["source_url"], published_at=utc(published),
                             version_id=row["version"], publication_id=row["id"], title=title or text[:150])
@@ -194,7 +212,7 @@ class Desk:
                 if not asked:
                     break
                 prompt = "\n".join(line(n, job) for n, job in enumerate(asked, 1))
-                answer = self._ask(self.reader, "triage", TRIAGE, prompt, asked, at, calls, attempt)
+                answer = self._ask(self.reader, "triage", "items", TRIAGE, prompt, asked, at, calls, attempt)
                 if not answer and self.failures < 2:
                     raise Paused("invalid")
                 for verdict in rows(answer, "items"):
@@ -246,7 +264,9 @@ class Desk:
         if past:
             prompt += "\n\nУже приходило:\n" + "\n".join(
                 f'p{n}. {job["at"][:10]} {job["card"]["title"]}' for n, job in enumerate(past, 1))
-        answer = self._ask(self.editor, "choice", CHOICE.format(limit=limit), prompt, jobs, at, calls)
+        answer = self._ask(self.editor, "choice", "stories", CHOICE.format(limit=limit), prompt, jobs, at, calls)
+        if not isinstance(answer.get("stories"), list):
+            raise Paused("invalid")
         taken, stories = set(), []
 
         def pick(number):
@@ -270,8 +290,6 @@ class Desk:
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200)
-        if not answer:
-            raise Paused("invalid")
         return dict(stories=stories, repeats=repeats, left=left)
 
     def members(self, story, jobs):
@@ -293,7 +311,10 @@ class Desk:
                          + (page["text"] or job["item"]["text"]))
         prompt = (f'Событие: {story["title"]}\nПочему выбрано: {story["why"]}\n\nМатериалы:\n\n' + "\n\n".join(texts)
                   + "\n\nАдреса:\n" + "\n".join(f"{n}. {link}" for n, link in enumerate(links, 1)))
-        answer = self._ask(self.editor, "card", CARD, prompt, [job for job, _ in pages], at, calls, story["main"][:16])
+        answer = self._ask(self.editor, "card", "what", CARD, prompt, [job for job, _ in pages], at, calls,
+                           story["main"][:16])
+        if not answer:
+            raise Paused("invalid")
         number, url = answer.get("link"), links[0]
         if type(number) is int and 0 < number <= len(links):
             choice = links[number-1]
@@ -396,14 +417,19 @@ class Desk:
         except Paused as stop:
             report["stopped"] = str(stop)
         try:
-            # What has been read by now is enough for a digest on time.
-            if due and not (report["stopped"] and state is None and not self.since(at, status="pending")):
+            # What has been read by now is enough for a digest on time. Nothing yet: the slot stays open.
+            if due and (state or self.since(at, status="pending")):
                 report["selected"] = len(self.compose(slot, at, limit, on_saved))
         except Paused as stop:
             report["stopped"] = str(stop)
-        self.idle_until, self.failures = None, self.failures + 1 if report["stopped"] else 0
         if report["stopped"]:
-            # Every unanswered request holds money, so wait longer after each one.
-            minutes = 5 if due else min(60, 5 * 2 ** (self.failures - 1))
-            self.idle_until = moment(at) + timedelta(minutes=minutes)
+            self.rest(at, due)
+        else:
+            self.idle_until, self.failures = None, 0
         return report
+
+    def rest(self, at, due=False):
+        """Every unanswered request holds money, so wait longer after each one."""
+        self.failures += 1
+        minutes = 5 if due else min(60, 5 * 2 ** (self.failures - 1))
+        self.idle_until = moment(at) + timedelta(minutes=minutes)

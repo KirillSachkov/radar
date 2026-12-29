@@ -94,7 +94,10 @@ class Bot(Delivery):
         if action == "sources":
             return self._sources(at, int(args or "0"))
         if action == "schedule":
-            self.configure(slots=args.split())
+            try:
+                self.configure(slots=args.split())
+            except ValueError as wrong:
+                return self._reply(str(wrong))
             return self._settings_message(at)
         if action in ("pause", "resume"):
             self.pause(action == "pause")

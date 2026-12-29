@@ -407,6 +407,10 @@ class BotTests(unittest.TestCase):
                 self.status = 200
                 self.content = b'{"ok":true,"result":{"message_id":32}}'
 
+            def connect(self):
+                if self.status is None:
+                    raise ConnectionRefusedError
+
             def request(self, method, path, body, headers):
                 self.calls.append((method, path, json.loads(body)))
 

@@ -81,7 +81,9 @@ def post(route, body):
             except (TypeError, ValueError, OverflowError):
                 delay = 60
             raise Rejected(max(1, delay))
-        if response.status in {400, 401, 403, 404, 413, 422}:
+        if response.status in {503, 529}:
+            raise Rejected(60)
+        if response.status in {400, 401, 402, 403, 404, 413, 422}:
             raise Rejected()
         if response.status != 200:
             raise HTTPException
@@ -307,6 +309,11 @@ class Models:
             INSERT INTO model_delay VALUES (?,?)
             ON CONFLICT(provider) DO UPDATE SET earliest=max(earliest,excluded.earliest)
             """, (route.url, time.time()+seconds))
+
+    def forget(self, key):
+        """Drop a paid answer that turned out to be useless."""
+        with self.db:
+            self.db.execute("DELETE FROM model_cache WHERE key=?", (key,))
 
     def outstanding(self, project):
         return [dict(row) for row in self.db.execute("""

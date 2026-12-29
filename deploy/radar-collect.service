@@ -13,7 +13,7 @@ EnvironmentFile=/etc/radar/collect.env
 ExecStart=/usr/bin/python3 -m radar.service --db /var/lib/radar/radar.db run --config config/radar.json --external
 Restart=always
 RestartSec=30
-TimeoutStopSec=150
+TimeoutStopSec=600
 Nice=5
 MemoryMax=900M
 

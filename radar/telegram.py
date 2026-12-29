@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from .delivery import Rejected
+from .delivery import Later, Rejected
 
 
 def connect():
@@ -23,8 +23,13 @@ class Telegram:
         if method not in ("getUpdates", "sendMessage", "answerCallbackQuery", "editMessageReplyMarkup"):
             raise ValueError("Недопустимый метод")
         if time.monotonic() < self.retry_at:
-            raise Rejected
+            raise Later
         conn = self.connection()
+        try:
+            conn.connect()
+        except OSError:
+            conn.close()
+            raise Later from None
         try:
             conn.request("POST", f"/bot{self._token}/{method}", json.dumps(payload).encode(),
                          {"Content-Type": "application/json"})
@@ -35,6 +40,7 @@ class Telegram:
             if response.status < 500 and data.get("ok") is False:
                 if response.status == 429:
                     self.retry_at = time.monotonic()+max(1, int(data.get("parameters", {}).get("retry_after", 1)))
+                    raise Later
                 raise Rejected
         except (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
