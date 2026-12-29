@@ -170,7 +170,9 @@ class Pulse:
 
     def suggest(self, at, limit, calls):
         sent = [job for job in self.desk.sent(at) if moment(at) - moment(job["at"]) <= timedelta(hours=30)]
-        others = sorted((job for job in self.desk.since(at, status="pending") if (job["score"] or 0) >= 7),
+        # News that came as one line has no card text yet, so it is offered like the rest of the day.
+        lines, sent = [job for job in sent if job["stage"] == "line"], [job for job in sent if job["stage"] != "line"]
+        others = sorted((job for job in lines + self.desk.since(at, status="pending") if (job["score"] or 0) >= 7),
                         key=lambda job: -job["score"])[:40]
         events = [*sent, *others]
         if not events:
@@ -179,7 +181,7 @@ class Pulse:
         shown = [post for post in best if post["topic"] not in ("личное и анонсы", "юмор")][:30]
         parts = ["События за сутки:"]
         for n, job in enumerate(events, 1):
-            card = job.get("card")
+            card = job.get("card") if job["status"] == "selected" else None
             links = "" if card else "".join(f" [адрес {i}: {url}]" for i, url in enumerate(job["item"].get("links") or [], 1))
             parts.append(f'{n}. {card["title"]} — {card["what"]}' if card else line(n, job) + links)
         parts.append("\nТемы в похожих каналах, отклик к обычному для своего канала:")

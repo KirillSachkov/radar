@@ -365,7 +365,11 @@ class Desk:
 
     def sent(self, at):
         """What the reader has already received, oldest first."""
-        return [job for job in self.since(at, timedelta(days=14), "selected")][-80:]
+        start = utc((moment(at) - timedelta(days=14)).isoformat()).rstrip("Z")
+        lines = [json.loads(row[0]) for row in self.db.execute("""
+            SELECT snapshot FROM assessments WHERE project=? AND at>=? AND at<=? AND status='rejected'
+            AND json_extract(snapshot,'$.stage')='line'""", (self.project, start, utc(at).rstrip("Z")))]
+        return sorted(self.since(at, timedelta(days=14), "selected") + lines, key=lambda job: job["at"])[-120:]
 
     def choose(self, jobs, at, limit, calls):
         past = self.sent(at)
@@ -404,10 +408,10 @@ class Desk:
         for row in rows(answer, "repeats"):
             if (before := card(row.get("sent"))) and (key := pick(row.get("n"))):
                 repeats[key] = past[before-1]["assessment_id"]
-        more = {}
+        more = []
         for row in rows(answer, "more"):
             if len(more) < MORE and said(row.get("title"), 140) and (key := pick(row.get("n"))):
-                more[key] = said(row["title"], 140)
+                more.append([key, said(row["title"], 140)])
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200)
@@ -529,13 +533,15 @@ class Desk:
                 if key in jobs and reason:
                     self._finish(jobs[key], stage="choice", reason=reason,
                                  **{"swayed": None, **choice.get("marked", {}).get(key, {})})
-            more = [(jobs[key], title) for key, title in choice.get("more", {}).items() if key in jobs]
+            more = [(jobs[key], title) for key, title in choice.get("more", []) if key in jobs]
             if selected and more:
                 # They travel with the last card, so they come once and only with a digest.
-                selected[-1]["card"]["more"] = [dict(title=title, url=job["source_url"]) for job, title in more]
+                selected[-1]["card"]["more"] = [
+                    dict(title=title, url=job["source_url"], key=job["assessment_id"]) for job, title in more]
                 self._finish(selected[-1])
                 for job, title in more:
-                    self._finish(job, status="rejected", stage="line", reason=f"Пришла одной строкой: «{title}»", swayed=None)
+                    self._finish(job, status="rejected", stage="line", reason=f"Пришла одной строкой: «{title}»", swayed=None,
+                                 at=at, card=dict(title=title, what="", why="", url=job["source_url"]))
             if selected:
                 edition = dict(project=self.project, at=at, mode="live", revision=self.revision,
                                edition_id=digest([self.project, slot]), overview={}, markdown={},

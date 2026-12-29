@@ -339,6 +339,7 @@ class DeskTests(Stand):
         self.assertIn("<b>Atlas: новое", self.wire.sent()[-1]["text"])
 
     def test_strong_news_without_room_comes_as_lines_under_the_last_card_once(self):
+        self.ideas = 2
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса", "Beam <для> видео")
         self.model.garbage["choice"] = json.dumps(dict(stories=[dict(main=1, also=[], kind="news", score=9, title="Вышел Atlas 2", why="")],
                                                        more=[dict(n=2, title="Beam заговорил"), dict(n=3, title="Beam <снимает>"),
@@ -348,9 +349,29 @@ class DeskTests(Stand):
         lines = message["text"].partition("Коротко, что ещё было</b>\n")[2].splitlines()
         self.assertEqual([re.sub("<.*?>", "", line) for line in lines], ["– Beam заговорил", "– Beam &lt;снимает&gt;"])
         self.assertIn("Пришла одной строкой: «Beam заговорил»", self.command("/archive голоса", at("10:05"))["text"])
+        self.assertNotIn("Beam", self.command("/archive", at("10:06"))["text"])
         self.model.garbage.clear()
+        self.feed("feed:b", at("12:00"), "Beam получил голос")
         self.tick(at("18:01"))
-        self.assertEqual(self.model.stages().count("choice"), 1)
+        asked = [user for stage, _, user in self.model.prompts if stage == "choice"]
+        self.assertIn("Beam заговорил", asked[1].partition("Уже приходило")[2])
+        self.assertIn("Beam для голоса", next(user for stage, _, user in reversed(self.model.prompts) if stage == "ideas"))
+
+    def test_a_withdrawn_source_removes_its_line_and_the_order_survives_a_restart(self):
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.feed("feed:b", at("08:01"), *[f"Beam номер {n}" for n in range(1, 6)])
+        self.model.garbage["choice"] = json.dumps(dict(stories=[dict(main=1, also=[], kind="news", score=9, title="Вышел Atlas 2", why="")],
+                                                       more=[dict(n=n, title=f"Строка {n}") for n in (4, 2, 6, 3, 5)]))
+        self.model.fail = "card"
+        self.tick(at("10:00"))
+        self.model.fail = None
+        self.restart()
+        self.now = at("10:06")
+        service.desk_step(self.desk, self.bot, self.now, ideas=0)
+        job, = self.bot.jobs(self.now, 1, "selected")
+        self.assertEqual(re.findall(r"Строка (\d)", self.bot.card(job)), list("42635"))
+        self.archive.revoke(PROJECT, "feed:b")
+        self.assertNotIn("Строка", self.bot.card(job))
 
     def test_settings_say_that_the_digest_waits_for_money(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")

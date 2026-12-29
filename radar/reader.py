@@ -127,9 +127,10 @@ class Reader(Bot):
             lines.append("<b>Похожее заходило</b>\n" + "\n".join(map(self.example, card["similar"])))
         lines.append(f'{anchor(card["url"], site(card["url"]))} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
-        if card.get("more"):
+        # A withdrawn source removes its line, not the whole card.
+        if more := [line for line in card.get("more", []) if self.store.get(self.project, line["key"])]:
             lines.append("<b>Коротко, что ещё было</b>\n" + "\n".join(
-                f'– {anchor(line["url"], line["title"])}' for line in card["more"]))
+                f'– {anchor(line["url"], line["title"])}' for line in more))
         return "\n\n".join(lines)
 
     def example(self, post):
@@ -310,7 +311,7 @@ class Reader(Bot):
         jobs = []
         for job in self.jobs(at, 14 if wanted else 1, "rejected", "pending", *(["selected"] if wanted else [])):
             text = " ".join([job["change"]["summary"], job.get("item", {}).get("title", ""), job["source"]]).casefold()
-            if all(word in text for word in wanted) and (wanted or job["stage"] != "repeat"):
+            if all(word in text for word in wanted) and (wanted or job["stage"] not in ("repeat", "line")):
                 jobs.append(job)
         jobs.sort(key=lambda job: -(job["score"] or 0))
         if not jobs:
