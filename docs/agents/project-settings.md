@@ -9,7 +9,7 @@ Use `pipeline` for the order of work. These settings take priority in Radar.
 | Goal and principles | [compass.md](compass.md) |
 | After the merge | Nothing: [no application is deployed](#release) |
 | Delivery | Main: a task branch, fresh `origin/main` brought in, then `git push origin HEAD:main`. No PR |
-| Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main` with `RADAR_HORIZON_ROOT=~/Work/Content/radar/.local/horizon`, the build all copies share. Preserve other writers' work |
+| Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main` with `RADAR_HORIZON_ROOT=~/Work/Content/radar/.local/horizon`, the build all copies share and only read: `radar.updates` and a new build get a root of their own. Preserve other writers' work |
 | Checks | Once before the merge: `python3 scripts/check.py`, offline, and `git diff --check origin/main...HEAD`. While working only the touched files: `python3 -m unittest tests.test_<name>` |
 | CI | None at this stage. [Horizon](../horizon-update.md) is compared by hand |
 | Verification | `verify-app` with [the local procedure](verify.md) |
@@ -17,11 +17,12 @@ Use `pipeline` for the order of work. These settings take priority in Radar.
 
 ## Routes
 
-Full here even in a draft: source credentials and access of one project to the data of another.
+Full here even in a draft: source credentials, access of one project to the data of another, migrations and deletion in the archive, delivery keys and policy, the spending limit, the identity of events, the Horizon adapter.
 
 ## The owner decides also
 
-- The daily limit of money for models, and every paid call before it is named.
+- The daily limit of money for models. Until it is named there are no paid calls; within it they need no question.
+- Open sources without an account may be read into a local file at any time.
 - New subscriptions, private channels, a server, any recipient other than a local file.
 - A request to discuss, plan or prepare a spec does not start implementation.
 

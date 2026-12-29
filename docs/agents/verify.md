@@ -22,4 +22,4 @@ From the checkout on the requested commit, run `git rev-parse HEAD` and compare 
 
 ## Cannot be shown here
 
-Offline checks use synthetic source responses, API fixtures and local receivers. Live source access, paid extraction, private archives, real delivery, deployment and a seven-day comparison need separate evidence and owner authorization.
+Offline checks use synthetic source responses, API fixtures and local receivers. Open sources may be read live into a local file, by [the settings](project-settings.md#the-owner-decides-also). Paid extraction, private archives, real delivery, deployment and a seven-day comparison need separate evidence and owner authorization.
