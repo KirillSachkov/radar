@@ -49,6 +49,7 @@ class PageTests(unittest.TestCase):
         self.assertEqual([i["external_id"] for i in read(channel, body)["items"]], ["1"])
         self.assertEqual(read(channel, post(2, "#реклама"))["items"], [])
         self.assertNotIn("status", read(channel, post(2, "#реклама")))
+        self.assertEqual(read(channel, post(1, "Новость").replace("js-message_text", "renamed"))["status"], "failure")
 
     def test_a_hostile_page_does_not_hold_the_collector(self):
         started = time.monotonic()

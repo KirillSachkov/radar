@@ -17,7 +17,7 @@ HEADERS = {"user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KH
            "accept": "text/html", "accept-language": "en-US,en;q=0.8"}
 DAY = timedelta(days=1)
 AD = re.compile(r"\berid\b|#(реклама|промо|ad)\b|^реклама\.", re.I | re.M)
-CARD, CLIMB, DATES = 2000, 15, 200     # the largest card in nodes, steps up from a date, dates of one page
+CARD, CLIMB, DATES = 2000, 15, 200     # the largest card in nodes and lines, steps up from a date, dates of one page
 
 
 class Node:
@@ -121,7 +121,7 @@ def newsroom(entry, tree):
     base, found, dates = entry["url"], {}, list(islice(stamps(tree), DATES))
     around, size = {}, {}
     for node in reversed(list(tree.walk())):
-        size[id(node)] = size.get(id(node), 0) + 1
+        size[id(node)] = size.get(id(node), 0) + 1 + sum(len(c) // 50 for c in node.children if isinstance(c, str))
         if node.parent:
             size[id(node.parent)] = size.get(id(node.parent), 0) + size[id(node)]
     for node, stamp in dates:
@@ -205,7 +205,7 @@ def telegram(entry, tree):
             posts.append(node)
         else:
             stack.extend(child for child in reversed(node.children) if isinstance(child, Node))
-    if not posts:
+    if not any(node.find("js-message_text") for node in posts):
         raise ValueError("Нет страницы канала")
     for node in posts:
         post = node.attrs["data-post"]
