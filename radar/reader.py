@@ -280,7 +280,9 @@ class Reader(Bot):
         """What kind of news it is, before a word of it is read."""
         card, tool = job["card"], job["purpose"] == "tools"
         level = job.get("level") or ("urgent" if job["urgent"] else "news")
-        if tool:
+        if card.get("article"):
+            marks = ([LEVELS[level]] if level != "news" else []) + ["📝 Главное из статьи"]
+        elif tool:
             marks = ["🛠 Инструмент"] if level == "news" else [LEVELS[level], "Инструмент"]
         else:
             marks = [LEVELS[level]]

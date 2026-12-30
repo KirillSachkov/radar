@@ -125,7 +125,10 @@ def headline(url, deadline):
 BEHIND = {GOOGLE: publisher, TECHMEME: headline}
 
 
-def read(url, *, timeout=25, limit=7000):
+LONG = 40000
+
+
+def read(url, *, timeout=25, limit=LONG):
     """Never raises: a card can still be written from the feed. An empty text means the page was not read."""
     found = dict(url=url, text="", links=[])
     deadline = time.monotonic() + timeout

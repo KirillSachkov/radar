@@ -53,7 +53,7 @@ TRIAGE = """Ты разбираешь поток новостей для одн�
 Суди по сути события, а не по громкости заголовка. Одно событие у разных изданий получает одну оценку: повторы склеят позже.
 Пост Telegram-канала оценивай по событию, о котором он рассказывает. Реклама, розыгрыш, скидка, анонс эфира, личная заметка – 0–2.
 
-e – короткая метка события латиницей через дефис: компания, продукт, что случилось. Например "openai-gpt-6-3-astra-release", "google-gemini-code-stolen", "openai-codex-limits-reset". Записи об одном событии на любых языках получают одну метку. Оценка ниже 3 или события нет – null.
+e – короткая метка события латиницей через дефис: компания, продукт, что случилось. Например "openai-gpt-6-3-astra-release", "google-gemini-code-stolen", "openai-codex-limits-reset". Записи об одном событии на любых языках получают одну метку. Для статьи метка объединяет оригинал и пересказы по автору и теме. Оценка ниже 3 или события нет – null.
 
 Ответ – JSON {"items":[{"n":номер,"s":оценка 0–10,"e":"метка" или null,"why":"причина по-русски, до 8 слов"}]}, по одному объекту на каждую запись.""" + TASTE
 
@@ -62,7 +62,7 @@ CHOICE = """Ты редактор личной ленты. Новости при
 1. Собери записи об одном и том же событии в одну историю, на каком бы языке они ни были. Пересказы, отклики, мнения и подробности того же события – та же история.
 2. Сверь каждую историю с «Уже приходило»: найди самую близкую карточку и сравни событие, а не заголовок. То же событие другими словами, на другом языке, с подтверждением, реакцией людей, критикой, оценкой ущерба или подробностями – повтор: внеси все такие записи в repeats. Пометка «та же ссылка, что p3» – признак повтора.
 3. Продолжение бывает, только когда после карточки случилось новое: доступ открыли или закрыли, решение отменили, назвали цену или дату, сбой починили, нашли важное, о чём в карточке нет ни слова. Тогда история идёт в stories, в sent номер прежней карточки, в fresh – сам новый факт одним предложением, а score – важность одного только этого факта. Сомневаешься, новый ли факт, – это повтор.
-4. Пересказ того, что случилось больше трёх дней назад, итоги года, обзоры и мнения без нового события пропусти, причина – «старое» или «нет события».
+4. Свежая сильная авторская статья из описания читателя – самостоятельное событие, kind="article". Выбери этот формат, если интересны несколько тезисов одного текста, включая прогнозы и эссе. Все пересказы одной статьи объедини, даже если в них разные тезисы. Для новости о релизе или одном результате оставь news. Пересказ того, что случилось больше трёх дней назад, итоги года, обзоры и мнения без нового события пропусти, причина – «старое» или «нет события».
 5. score – насколько читатель обрадуется, что ему прислали это сейчас: 9–10 – об этом говорят все, кто работает с ИИ, 7–8 – точно стоит прислать, 5–6 – можно пропустить. Приходит всё от 7, числа новостей в день никто не ограничивает.
    Пометка «пишут каналы: 4» – столько Telegram-каналов об ИИ и технологиях уже рассказали об этом. Три и больше – сильный довод прислать: такую историю из круга читателя оценивай не ниже 7. Нет пометки – не довод против: мы часто узнаём раньше каналов. Рекламу, мем и чужую тему каналы хорошими не делают.
    «Читатель сам публиковал» – темы, которые ему близки: похожее оценивай выше. О чём он уже рассказал, он знает: без нового факта пропусти.
@@ -74,7 +74,7 @@ CHOICE = """Ты редактор личной ленты. Новости при
 7. main – первоисточник (сама компания, автор, исследование), иначе издание с самыми полными фактами. Агрегатор, перепечатка и пост Telegram-канала – в последнюю очередь.
 
 Каждая запись попадает ровно в одно место: stories, repeats или left.
-Ответ – JSON {{"repeats":[{{"n":номер,"sent":"p3"}}],"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool","sent":"p3" или null,"fresh":"новый факт" или null,"score":0–10,"level":"urgent"|"strong"|"news","title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
+Ответ – JSON {{"repeats":[{{"n":номер,"sent":"p3"}}],"stories":[{{"main":номер,"also":[номера остальных записей о том же],"kind":"news"|"tool"|"article","sent":"p3" или null,"fresh":"новый факт" или null,"score":0–10,"level":"urgent"|"strong"|"news","title":"что произошло, по-русски, до 90 знаков","why":"почему стоит прислать именно ему, до 20 слов"}}],"left":[{{"n":номер,"why":"причина, до 12 слов"}}]}}""" + TASTE
 
 CARD = """Ты пишешь одну карточку личной ленты. Читатель должен за несколько секунд понять, что произошло и чем это ему полезно.
 
@@ -93,6 +93,30 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Обращайся к читателю на «ты». Простой русский язык, тире «–», кавычки «ёлочки».
 Ответ – JSON {"event":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера],"doubt":null,"stir":null,"angle":{"for":"post"|"video","text":""} или null}""" + TASTE
+
+
+ARTICLE = """
+Для этой карточки действует формат «Главное из статьи». В title назови автора или организацию и тему, явно укажи, если это прогноз. event – дата публикации, а не срок прогноза. Вместо what верни points – список из 4–7 разных неожиданных тезисов одного текста по убыванию интереса.
+Каждый пункт – {"text":"одно короткое предложение на русском до 145 знаков без маркера","quote":"дословный непрерывный фрагмент материала на языке источника, 5–10 слов в подтверждение тезиса"}. Сохрани числа, сроки, условия и степень уверенности автора. Различай прогноз, предложение и установленный факт. Не делай выводов по одному заголовку или прошлым карточкам. Меньше четырёх подкреплённых пунктов – верни пустой список points.
+В заголовке – только автор и предмет статьи, без перечисления тезисов. Дальше без вводных слов и повторов имени автора. Один пункт – одна мысль. Не соединяй разные прогнозы. Каждое утверждение должно следовать из места, откуда взят фрагмент. Приоритет у авторского текста. Если доступен только пересказ, напиши в doubt коротко «По пересказу …, оригинал недоступен». В links первым укажи адрес оригинала статьи, если есть.
+"""
+
+
+def takeaways(answer, materials):
+    """Only keep complete points anchored in the pages of this story."""
+    body = " ".join(materials.split()).casefold()
+    points, quotes = [], set()
+    for row in rows(answer, "points"):
+        if not isinstance(row.get("text"), str) or not isinstance(row.get("quote"), str):
+            continue
+        quote = " ".join(row["quote"].split()).casefold()
+        point = said(row["text"].lstrip("–•- "), 181)
+        if not point or len(point) > 180 or point in points:
+            continue
+        if 12 <= len(quote) <= 300 and quote in body and quote not in quotes:
+            points.append(point)
+            quotes.add(quote)
+    return "\n\n".join("– " + point for point in points[:7]) if len(points) >= 4 else ""
 
 
 def whole(text):
@@ -152,7 +176,8 @@ def line(number, job):
     item = job["item"]
     title = item["title"].removesuffix("…")
     text = item["text"].removeprefix(title)[:400].strip()
-    return f'{number}. [{job["source"].partition(":")[2]}] {item["title"]}' + (f" — {text}" if text else "")
+    author = " @" + urlsplit(job["source_url"]).path.split("/")[1] if posted(job["source_url"]) else ""
+    return f'{number}. [{job["source"].partition(":")[2]}{author}] {item["title"]}' + (f" — {text}" if text else "")
 
 
 def addresses(job):
@@ -241,7 +266,7 @@ class Desk:
         self.own = set(own)         # sources where the reader publishes himself
         self.listened = None        # when the channels were last asked about what stayed out
         self.db.executescript(Path(__file__).with_name("desk.sql").read_text())
-        self.revision = digest([TRIAGE, CHOICE, CARD, interests])
+        self.revision = digest([TRIAGE, CHOICE, CARD, ARTICLE, interests])
         self.idle_until, self.failures = None, 0
         self.garbled = 0            # useless answers of the first reading in a row
         self.aside = {}             # headlines it stumbles over: failures, and whether to try again
@@ -570,7 +595,7 @@ class Desk:
                 level = story["level"] if story.get("level") in LEVELS else "news"
                 stories.append(dict(
                     main=main, also=keys[1:], kind="tools" if story.get("kind") == "tool" else "news", score=worth,
-                    level=level, urgent=level in RINGS, title=said(story.get("title"), 200) or job["item"]["title"],
+                    article=story.get("kind") == "article", level=level, urgent=level in RINGS, title=said(story.get("title"), 200) or job["item"]["title"],
                     why=said(story.get("why"), 300), **(dict(before=past[before-1]["assessment_id"], fresh=fresh) if before else {})))
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
@@ -580,21 +605,39 @@ class Desk:
     def members(self, story, jobs):
         """The main publication, then the fullest of the others, retellings of channels last."""
         found = [jobs[key] for key in [story["main"], *story["also"]] if key in jobs]
-        return sorted(found, key=lambda job: (bool(job["item"].get("post")), job is not found[0], -len(job["item"]["text"])))[:4]
+        ordered = sorted(found, key=lambda job: (bool(job["item"].get("post")), job is not found[0], -len(job["item"]["text"])))
+        if story.get("article"):
+            # A post can supply the only detailed account behind several bare links.
+            return [job for job in ordered if not job["item"].get("post")][:3] + [
+                job for job in ordered if job["item"].get("post")][:1]
+        return ordered[:4]
+
+    def article_body(self, job):
+        """The saved RSS or post can be fuller than the page, especially for a blocked site."""
+        row = self.db.execute("SELECT content FROM versions WHERE id=?", (job["version_id"],)).fetchone()
+        return plain(json.loads(row[0]).get("text"), article.LONG) if row else job["item"]["text"]
 
     def write(self, story, members, opened, past, at, calls, keep=lambda: None):
         """A card from up to three pages. The link comes from the pages, never from the model's memory.
 
         Headlines hide a repeat and the age of an event, the pages do not: `drop` tells why the story stays out."""
+        is_article = story.get("article")
         pages, posts = [], []
         for job in members:
-            # An unread main page still gives the words of its feed.
-            found = [(job, page) for url in behind(job)
-                     if (page := opened[url])["text"] or job is members[0] and not job["item"].get("post")]
-            if job["item"].get("post"):
+            feed = self.article_body(job) if is_article else job["item"]["text"]
+            post = job["item"].get("post")
+            for url in behind(job):
+                page = opened[url]
+                body = page["text"][:article.LONG if is_article else 7000]
+                if not post and is_article:
+                    body = max(body, feed, key=len)
+                elif not post and not body and job is members[0]:
+                    body = feed
+                if body or job is members[0] and not post:
+                    pages.append((job, dict(page, text=body)))
+            if post:
                 # The addresses of a post come before the post: a retelling is the last resort.
-                posts.append((job, dict(url=job["source_url"], text=job["item"]["text"], links=job["item"]["links"])))
-            pages += found
+                posts.append((job, dict(url=job["source_url"], text=feed, links=job["item"]["links"])))
         # An address of a post may be an advertisement, so without a choice the card leads to the post itself.
         spare = pages[0][1]["url"] if not members[0]["item"].get("post") else posts[0][1]["url"]
         pages = pages[:3] + posts[:1]
@@ -605,7 +648,7 @@ class Desk:
                                     if urlsplit(link).hostname not in own))[:40]
         for job, page in pages:
             texts.append(f'[{job["source"].partition(":")[2]}] {page["url"]}\n{job["item"]["title"]}\n'
-                         + (page["text"] or job["item"]["text"]))
+                         + page["text"])
         prompt = (f'{"Инструмент" if story.get("kind") == "tools" else "Событие"}: {story["title"]}\nПочему выбрано: {story["why"]}'
                   + (f'\nПродолжение истории, новый факт: {story["fresh"]}' if story.get("fresh") else "")
                   + "\n\nМатериалы:\n\n" + "\n\n".join(texts)
@@ -613,10 +656,17 @@ class Desk:
                   + prior(past, near(members, past) | {n for n, job in enumerate(past, 1) if job["assessment_id"] == story.get("before")},
                           at, titles=False))
         if "draft" not in story:
-            answer = self._ask(self.editor, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
+            if is_article and not any(page["text"].strip() for _, page in pages):
+                return dict(drop="insufficient")
+            valid = (lambda a: isinstance(a.get("points"), list)) if is_article else written
+            system = CARD + ARTICLE if is_article else CARD
+            answer = self._ask(self.editor, "card", valid, system, prompt, [job for job, _ in pages], at, calls,
                                story["main"][:16])
             if not answer:
                 raise Paused("invalid")
+            if is_article:
+                answer["what"] = takeaways(answer, "\n".join(page["text"] for job, page in pages))
+                del answer["points"]
             # Paid for. Links are checked after that, and a page may read differently after a restart.
             known = number(answer.get("known"), past)
             story["draft"] = dict(answer=answer, links=links, spare=spare, ours=len({page["url"] for _, page in pages}),
@@ -631,6 +681,8 @@ class Desk:
         day = re.fullmatch(r"\d{4}-\d\d-\d\d", str(answer.get("event")))
         if day and not before and story.get("kind") != "tools" and day[0] < (moment(at) - RECENT).date().isoformat():
             return dict(drop="old", event=day[0])
+        if is_article and not answer["what"]:
+            return dict(drop="insufficient")
         chosen = [links[n-1] for n in (answer["links"] if isinstance(answer.get("links"), list) else [])[:3]
                   if type(n) is int and 0 < n <= len(links)]
         # A link of the page is a promise. Take the first one that opens. A post in X never opens without a browser.
@@ -640,6 +692,8 @@ class Desk:
         if not before and (same := self.same(url, members[0], past, at)):
             return dict(drop="repeat", before=past[same-1]["assessment_id"])
         text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 800), ("why", 300), ("try", 300), ("doubt", 300))}
+        if is_article:
+            text["what"] = answer["what"]
         if not re.search(r"\w{5}", text["doubt"]):
             text["doubt"] = ""      # "null", "нет" and "–" are no doubt
         angle = answer.get("angle") if isinstance(answer.get("angle"), dict) else {}
@@ -648,6 +702,7 @@ class Desk:
         if "angle" in extra:
             extra["angle"] = {"for": angle["for"], "text": extra["angle"]}
         return dict(title=text["title"] or story["title"], what=text["what"], why=text["why"] or story["why"], url=url, **extra,
+                    **({"article": True} if is_article else {}),
                     **({"doubt": text["doubt"]} if text["doubt"] else {}),
                     **({"before": before} if before else {}),
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))
@@ -713,9 +768,13 @@ class Desk:
                         story["tries"] = story.get("tries", 0) + 1
                         continue
                     silent += 1
-                    # The choice is paid for. Send it with the words the editor already gave.
-                    cards[story["main"]] = dict(title=story["title"], what=story.get("fresh", ""), why=story["why"], url=jobs[story["main"]]["source_url"],
-                                                **({"before": story["before"]} if "before" in story else {}))
+                    if story.get("article"):
+                        cards[story["main"]] = dict(drop="insufficient")
+                    else:
+                        # Ordinary news can still go out in the editor's words.
+                        cards[story["main"]] = dict(title=story["title"], what=story.get("fresh", ""), why=story["why"],
+                                                    url=jobs[story["main"]]["source_url"],
+                                                    **({"before": story["before"]} if "before" in story else {}))
                 self._keep(slot, progress)
             count += self._publish(slot, at, progress, story, jobs, on_saved)
         if failed:
@@ -778,6 +837,8 @@ class Desk:
                 for one in [job, *also]:
                     if drop == "repeat":
                         self._repeat(one, card["before"])
+                    elif drop == "insufficient":
+                        self._finish(one, status="rejected", stage="choice", reason="Недостаточно подтверждённых тезисов статьи")
                     else:
                         self._finish(one, status="rejected", stage="choice",
                                      reason=f'Старое: событие было {card["event"]}')

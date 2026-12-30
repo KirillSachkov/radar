@@ -158,6 +158,53 @@ class Stand(unittest.TestCase):
 
 
 class StreamTests(Stand):
+    def test_article_reaches_chat_as_one_copyable_list_with_the_original_link(self):
+        self.model.story = dict(kind="article", title="Прогноз команды Atlas на 2027 год")
+        points = ["Спрос может удвоиться", "Упадут цены на API", "Вырастет выпуск роботов", "Агенты получат бюджеты"]
+        self.model.page = dict(what="", points=[dict(text=t, quote=t) for t in points])
+        url = "https://a.example/5"
+        self.pages[url] = dict(url=url, text=". ".join(points), links=[])
+        self.feed("feed:a", at("08:00"), "Atlas")
+        self.feed("feed:b", at("08:00"), "Обсуждают прогноз Atlas")
+        self.tick(at("08:02"))
+        card, = self.wire.cards()
+        self.assertIn("📝 Главное из статьи", card["text"])
+        self.assertIn("Прогноз команды Atlas", card["text"])
+        self.assertIn(url, card["text"])
+        self.assertEqual(re.findall(r"^– (.+)$", card["text"], re.M), points)
+        self.assertIn(points[-1], search(self.archive.db, PROJECT, USER, "Atlas")[0]["what"])
+
+
+    def test_article_needs_four_supported_points_and_can_use_the_full_feed_after_a_teaser(self):
+        points = ["У агентов будет бюджет", "Обучение станет дороже", "К июлю ждут 100 роботов", "Проверка займёт год"]
+        self.model.story = dict(kind="article")
+        self.model.page = dict(points=[dict(text=t, quote=t) for t in points])
+        self.feed("feed:a", at("08:00"), "Atlas opinion")
+        self.tick(at("08:02"))
+        self.assertFalse(self.wire.cards())
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:a", run="full", adapter_revision="t:1",
+                                 observed_at=at("08:10"), compact=True, items=[dict(
+                                     external_id="full", title="Atlas разбор", source_url="https://a.example/full",
+                                     published_at=at("08:10"), text="<p>Введение. </p>" * 900 + ". ".join(points))]))
+        self.tick(at("08:12"))
+        card, = self.wire.cards()
+        self.assertIn(points[-1], card["text"])
+        self.assertIn(points[-1], self.model.prompts[-1][2])
+
+    def test_a_post_can_supply_the_missing_text_when_several_headlines_link_to_an_unreadable_article(self):
+        points = ["Расходы вырастут", "Ожидают тысячу роботов", "Удешевление прогнозируют к маю", "Проверка займёт год"]
+        self.model.story = dict(kind="article")
+        self.model.page = dict(points=[dict(text=t, quote=t) for t in points], doubt="По пересказу канала")
+        self.feed("feed:a", at("08:00"), *[f"Atlas source {n}" for n in range(4)])
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:a", run="post", adapter_revision="t:1",
+                                 observed_at=at("08:01"), compact=True, items=[dict(
+                                     external_id="post", title="Atlas прогнозы", source_url="https://t.me/example/1",
+                                     published_at=at("08:01"), metadata=dict(post=True), text=". ".join(points))]))
+        self.tick(at("08:03"))
+        card, = self.wire.cards()
+        self.assertIn("По пересказу канала", card["text"])
+        self.assertIn(points[-1], card["text"])
+
     def test_news_comes_within_minutes_once_and_repeats_are_joined(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
         self.feed("feed:b", at("08:00"), "Atlas 2 is out")

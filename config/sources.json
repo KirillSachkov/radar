@@ -1,5 +1,10 @@
 {"sources": [
   {"name": "vals_ai", "type": "rss", "url": "https://www.vals.ai/blog/rss.xml", "limit": 12},
+  {"name": "sam_altman", "type": "rss", "url": "https://blog.samaltman.com/posts.atom", "limit": 10},
+  {"name": "karpathy", "type": "rss", "url": "https://karpathy.github.io/feed.xml", "limit": 10},
+  {"name": "import_ai", "type": "rss", "url": "https://importai.substack.com/feed", "limit": 10},
+  {"name": "normal_tech", "type": "rss", "url": "https://www.normaltech.ai/feed", "limit": 10},
+  {"name": "sean_goedecke", "type": "rss", "url": "https://www.seangoedecke.com/rss.xml", "limit": 10},
   {"name": "one_useful_thing", "type": "rss", "url": "https://www.oneusefulthing.org/feed", "limit": 10},
   {"name": "business_insider", "type": "rss", "url": "https://feeds.businessinsider.com/custom/all?limit=50", "limit": 50},
   {"name": "rozetked", "type": "rss", "url": "https://rozetked.me/rss.xml", "limit": 50, "interval": 90},
