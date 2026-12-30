@@ -23,9 +23,9 @@ Other labels, like `bug`, say what kind of task it is and stay beside these.
 
 ## Radar workflow
 
-- An Issue to build names the goal, what the owner will have in the end, and has the heading «Что должно работать»: results a user can see or repeat, one per line. The review and the verification judge the change by them.
-- An Issue closes with the delivery of its change, by the merge of its PR or by hand with the result. Ready work that waits for «вливай» is `waiting`; a remark after the delivery is a new Issue.
-- An assignment to build is the owner's word to file its Issue. Work split by `to-tickets` files its tickets the same way.
+- «Создай задачу» records one Issue with the goal, scope and «Что должно работать» – one observable or repeatable result per line. «Спека» expands the same Issue. Check existing Issues and comments first. Stop after recording unless implementation is assigned.
+- An assignment to build authorizes filing the Issue if missing. Review and verify each result under «Что должно работать». Apply the [delivery settings](project-settings.md). For Show, keep the checked branch, set `waiting` and comment with the revision, evidence, how to try it and the decision needed to merge. On approval resume that Issue at `in-progress`.
+- Change only the state label, preserving topic labels. After delivery, comment with the actual merge and release status, including any deferred deployment, and close by hand. A new request after delivery gets a new Issue.
 
 Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
 
@@ -49,7 +49,7 @@ Name no person, agent, client or model in a title, heading, body or comment, and
 
 ## When a skill says "publish to the issue tracker"
 
-Create a GitHub issue.
+Use the matching GitHub Issue or create one if missing.
 
 ## When a skill says "fetch the relevant ticket"
 

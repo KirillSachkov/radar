@@ -9,4 +9,4 @@ Skills name five roles. Here they are the labels of [the tracker](issue-tracker.
 | `ready-for-agent` | `todo` |
 | `wontfix` | none: close as "not planned", with the reason |
 
-Taking a task means the label `in-progress`; a skill that says nothing of it means it too. Wayfinder decisions carry their own labels.
+Set `in-progress` when starting or resuming assigned work. Use the [Radar workflow](issue-tracker.md#radar-workflow) for Show and closure.

@@ -20,4 +20,4 @@ In order: the first that fits decides.
 3. **The editor's judgement by its instructions over a list of forbidden phrases.** Filters of words were dropped. ([SPEC 1.1](../../SPEC.md), 29.12.2026)
 4. **What Horizon already does over our own code.** ([ADR 1](../adr/0001-horizon.md), 28.12.2026)
 5. **A good selection over a low bill**, within the limit; cheaper when the owner would not see the difference in a card. (29.12.2026)
-6. **Finished over more.** A proved task is merged the same day; a new idea waits. (29.12.2026)
+6. **Finished over more.** Show the proved result the same day. Merge it that day if [authorized](project-settings.md). A new idea waits. (30.12.2026)
