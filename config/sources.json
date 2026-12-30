@@ -65,7 +65,7 @@
   {"name": "bsky_github", "type": "bsky_user", "handle": "github.com", "limit": 10},
   {"name": "lobsters_ai", "type": "rss", "url": "https://lobste.rs/t/ai.rss", "limit": 20},
   {"name": "qwen_blog", "type": "rss", "url": "https://qwenlm.github.io/blog/index.xml", "limit": 20, "interval": 90},
-  {"name": "github_rising", "type": "github_rising", "days": 7, "min_stars": 150, "limit": 20},
+  {"name": "github_rising", "type": "github_rising", "days": 2, "min_stars": 50, "limit": 50},
   {"name": "armin_blog", "type": "rss", "limit": 10, "url": "https://lucumr.pocoo.org/feed.atom"},
   {"name": "hamel_blog", "type": "rss", "limit": 20, "url": "https://hamel.dev/index.xml"},
   {"name": "matt_youtube", "type": "rss", "limit": 15, "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCswG6FSbgZjbWtdf_hMLaow"},
