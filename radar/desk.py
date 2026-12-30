@@ -317,11 +317,11 @@ class Desk:
                      + "\n".join(f'm{n}. {mark["mark"]}: {mark["title"]}' for n, mark in enumerate(shown_marks, 1)))
         return text
 
-    def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context="", taste=True):
+    def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context="", taste=True, extra_versions=()):
         """A useless answer is dropped: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
-        versions = [j["version_id"] for j in jobs]
+        versions = [j["version_id"] for j in jobs] + list(extra_versions)
         if stage in ("choice", "card"):
             prompt += self.authored(at, versions)
         reply = models.complete(self.project, versions, instruction=system + (self.taste(at, jobs) if taste else ""),
@@ -675,18 +675,19 @@ class Desk:
             valid = (lambda a: isinstance(a.get("points"), list)) if is_article else written
             system = CARD + ARTICLE if is_article else CARD
             reports = [] if is_article else freshness.archive_reports(self, members, at)
+            original = ""
             if not is_article and not story.get("before"):
                 web, original = freshness.investigate(self, members, links[ours:], at)
                 reports.extend(web)
                 prompt += original
-            story["reports"] = bool(reports)
+            story["reports"] = bool(original or reports or story.get("reports"))
             prompt += f"\n\nСегодня по Москве {freshness.day(at)}."
             if reports:
                 prompt += "\nПроверка давности:\n" + "\n".join(
                     f'{n}. {r["date"]} {r["text"]}' for n, r in enumerate(reports, 1))
-            inputs = [job for job, _ in pages] + [dict(version_id=r["version_id"]) for r in reports if "version_id" in r]
-            answer = self._ask(self.editor, "card", valid, system, prompt, inputs, at, calls,
-                               story["main"][:16])
+            versions = [r["version_id"] for r in reports if "version_id" in r]
+            answer = self._ask(self.editor, "card", valid, system, prompt, [job for job, _ in pages], at, calls,
+                               story["main"][:16], extra_versions=versions)
             if not answer:
                 raise Paused("invalid")
             if is_article:
@@ -771,7 +772,7 @@ class Desk:
         with self.db:
             self.db.execute("UPDATE desk_slots SET attempts=attempts+1 WHERE project=? AND slot=?", (self.project, slot))
         state = self.slot(slot)
-        at, progress = state["at"], state["progress"]
+        now, at, progress = at, state["at"], state["progress"]
         pending = {job["assessment_id"]: job for job in self.ready(at)}
         jobs = {key: pending[key] for key in progress["keys"] if key in pending}
         past, calls = self.sent(at), progress.setdefault("calls", [])
@@ -824,7 +825,13 @@ class Desk:
                                                     url=jobs[story["main"]]["source_url"], **fallback,
                                                     **({"before": story["before"]} if "before" in story else {}))
                 self._keep(slot, progress)
-            count += self._publish(slot, at, progress, story, jobs, on_saved)
+            # A resumed round keeps its input snapshot, but the calendar may have changed.
+            card = cards[story["main"]]
+            if not card.get("drop") and not card.get("article"):
+                check = freshness.verdict(card, [], now, story.get("level") in RINGS)
+                if check.get("drop"):
+                    cards[story["main"]] = check
+            count += self._publish(slot, now if card.get("drop") == "unknown" else at, progress, story, jobs, on_saved)
         if failed:
             self._keep(slot, progress)
             raise failed[0]
@@ -881,6 +888,9 @@ class Desk:
         also = [jobs[key] for key in story["also"] if key in jobs]
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            archived = [r["version_id"] for r in story.get("draft", {}).get("dates", []) if r.get("version_id")]
+            for one in [job, *also]:
+                self.store.depend(one, archived)
             if drop := card.get("drop"):
                 for one in [job, *also]:
                     if drop == "repeat":
@@ -902,8 +912,7 @@ class Desk:
             change = job["change"]
             change.update(summary=card["title"], urgent=story["urgent"], evidence=change["evidence"] + [
                 e for other in also for e in other["change"]["evidence"]])
-            self.store.depend(job, [other["version_id"] for other in also] +
-                              [r["version_id"] for r in story.get("draft", {}).get("dates", []) if r.get("version_id")])
+            self.store.depend(job, [other["version_id"] for other in also])
             voices = self.buzz.look(at).about([job.get("event")], {one["assessment_id"] for one in [job, *also]},
                                                began(job) if card.get("before") else None, others={card.get("before")} - {None})
             if loud(voices):

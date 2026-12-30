@@ -217,6 +217,21 @@ class StreamTests(Stand):
         self.assertIn("Initial release on Dec 17", self.model.prompts[-1][2])
         self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["status"], "rejected")
 
+    def test_writer_outage_cannot_bypass_an_unchecked_original(self):
+        self.model.events = {"Atlas": dict(e="anthropic-rattle-language")}
+        self.desk.public = {"feed:news"}
+        self.feed("feed:news", at("06:21", 30), "Atlas Anthropic Rattle")
+        url = "https://news.example/22"
+        original = "https://github.com/anthropics/rattle"
+        self.pages[url] = dict(url=url, text="What is Rattle?", links=[original])
+        self.pages[original] = dict(url=original, text="Initial release on Dec 17.", links=[])
+        self.model.garbage = dict(card="ошибка")
+        with patch("radar.article.request", side_effect=TimeoutError):
+            for minute in range(23, 58):
+                self.tick(at(f"06:{minute}", 30))
+        self.assertFalse(self.wire.cards())
+        self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["stage"], "freshness")
+
     def test_old_tool_needs_a_current_reason_and_an_undated_story_expires(self):
         self.model.page = dict(event="2026-12-17")
         self.feed("feed:a", at("08:00"), "Beam выпустили")
@@ -235,6 +250,37 @@ class StreamTests(Stand):
         self.assertEqual(len(self.wire.cards()), 1)
         self.assertEqual(search(self.archive.db, PROJECT, USER, "запуск", decisions=True)[0]["status"], "rejected")
 
+    def test_edit_today_does_not_backdate_access_to_the_original_post(self):
+        self.feed("feed:archive", at("08:00", 17), "Планируется Atlas")
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:archive", run="edit", adapter_revision="t:1",
+                                 observed_at=at("08:00"), items=[dict(
+                                     external_id="Планируется Atlas", title="Atlas доступ открыт 29 декабря",
+                                     text="", published_at=at("08:00", 17), source_url="https://archive.example/1")]))
+        self.model.page = dict(event="2026-12-29", earlier=1)
+        self.feed("feed:a", at("08:10"), "Atlas доступ открыт")
+        self.tick(at("08:12"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertIn("2026-12-29 Atlas доступ открыт", self.model.prompts[-1][2])
+
+    def test_a_retried_round_uses_the_current_moscow_day(self):
+        self.feed("feed:a", at("23:55"), "Atlas")
+        self.model.garbage = dict(card="ошибка")
+        self.tick(at("23:58"))
+        self.model.garbage = {}
+        self.tick(at("00:02", 30))
+        self.assertFalse(self.wire.cards())
+        self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["stage"], "freshness")
+
+    def test_archive_context_after_many_marks_does_not_stop_the_stream(self):
+        self.feed("feed:a", at("08:00"), *[f"Beam номер {'я' * n}" for n in range(1, 12)])
+        self.tick(at("08:02"))
+        for n, card in enumerate(self.wire.cards(), 1):
+            button = card["reply_markup"]["inline_keyboard"][0][0]
+            self.command(button["callback_data"], at("08:05"), callback=str(n), message=dict(message_id=n))
+        self.feed("feed:b", at("08:10"), "Atlas и Beam")
+        self.tick(at("08:12"))
+        self.assertIn("Atlas", self.wire.cards()[-1]["text"])
+
     def test_rattle_retelling_is_old_even_if_the_release_was_never_sent(self):
         self.feed("feed:archive", at("21:00", 19), "Anthropic открыла Rattle для проверки кода")
         self.feed("feed:news", at("06:21", 30), "Atlas: What is Rattle, Anthropic’s new programming language?")
@@ -244,6 +290,8 @@ class StreamTests(Stand):
         self.assertFalse(self.wire.cards())
         self.assertIn("2026-12-19", search(self.archive.db, PROJECT, USER, "What is Rattle", decisions=True)[0]["reason"])
         self.assertIn("открыла Rattle", self.model.prompts[-1][2])
+        self.archive.revoke(PROJECT, "feed:archive")
+        self.assertFalse(search(self.archive.db, PROJECT, USER, "What is Rattle", decisions=True))
 
     def test_article_reaches_chat_as_one_copyable_list_with_the_original_link(self):
         self.model.story = dict(kind="article", title="Прогноз команды Atlas на 2027 год")

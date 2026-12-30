@@ -39,17 +39,24 @@ def archive_reports(desk, members, at):
         "SELECT source,providers FROM model_policy WHERE project=?", (desk.project,))
         if source not in desk.own and routes <= set(json.loads(providers))}
     found, counts = [], Counter()
-    for version, source, content in desk.db.execute("""
-            SELECT v.id,p.source,v.content FROM versions v JOIN publications p ON p.id=v.publication_id
+    for version, source, content, edited in desk.db.execute("""
+            SELECT v.id,p.source,v.content,
+                CASE WHEN v.id<>(SELECT min(id) FROM versions WHERE publication_id=p.id)
+                THEN (SELECT min(rtrim(b.observed_at,'Z')) FROM observations o JOIN batches b ON b.id=o.batch_id
+                      WHERE o.version_id=v.id) END
+            FROM versions v JOIN publications p ON p.id=v.publication_id
             JOIN grants g ON g.source=p.source AND g.project=?
-            WHERE p.first_seen_at<=? AND EXISTS (
+            WHERE rtrim(p.first_seen_at,'Z')<=? AND EXISTS (
                 SELECT 1 FROM observations o JOIN batches b ON b.id=o.batch_id
                 WHERE o.version_id=v.id AND rtrim(b.observed_at,'Z')<=?)""",
-            (desk.project, utc(at), utc(at).rstrip("Z"))):
+            (desk.project, utc(at).rstrip("Z"), utc(at).rstrip("Z"))):
         if source not in allowed:
             continue
         item = json.loads(content)
         stamp = item.get("published_at")
+        # An addition to an old post is known only from the first observation of that revision.
+        if stamp and edited and edited > utc(stamp).rstrip("Z"):
+            stamp = edited + "Z"
         if not stamp or utc(stamp).rstrip("Z") >= cutoff.rstrip("Z"):
             continue
         title = str(item.get("title") or "")
