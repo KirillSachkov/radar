@@ -173,6 +173,11 @@ class StreamTests(Stand):
         self.assertIn(url, card["text"])
         self.assertEqual(re.findall(r"^– (.+)$", card["text"], re.M), points)
         self.assertIn(points[-1], search(self.archive.db, PROJECT, USER, "Atlas")[0]["what"])
+        # Another submission of the same article, even if the editor misses the duplicate.
+        self.feed("feed:a", at("08:10"), "Atlas again")
+        self.pages["https://a.example/11"] = self.pages[url]
+        self.tick(at("08:12"))
+        self.assertEqual(len(self.wire.cards()), 1)
 
 
     def test_article_needs_four_supported_points_and_can_use_the_full_feed_after_a_teaser(self):
@@ -203,6 +208,24 @@ class StreamTests(Stand):
         self.tick(at("08:03"))
         card, = self.wire.cards()
         self.assertIn("По пересказу канала", card["text"])
+        self.assertIn(points[-1], card["text"])
+
+    def test_a_secondary_post_can_have_the_only_readable_original(self):
+        points = ["У агентов будет бюджет", "Обучение станет дороже", "К июлю ждут 100 роботов", "Проверка займёт год"]
+        self.model.story = dict(kind="article")
+        self.model.page = dict(points=[dict(text=t, quote=t) for t in points])
+        url = "https://author.example/atlas"
+        self.pages[url] = dict(url=url, text=". ".join(points), links=[])
+        self.archive.grant(PROJECT, "feed:a")
+        self.models.allow(PROJECT, "feed:a", providers=[URL])
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:a", run="post", adapter_revision="t:1",
+                                 observed_at=at("08:01"), compact=True, items=[dict(
+                                     external_id=str(n), title="Atlas прогнозы", source_url=f"https://t.me/example/{n}",
+                                     published_at=at("08:01"), metadata=dict(post=True), links=links,
+                                     text="Обсуждают прогнозы") for n, links in enumerate([[], [url]], 1)]))
+        self.tick(at("08:03"))
+        card, = self.wire.cards()
+        self.assertIn(url, card["text"])
         self.assertIn(points[-1], card["text"])
 
     def test_news_comes_within_minutes_once_and_repeats_are_joined(self):

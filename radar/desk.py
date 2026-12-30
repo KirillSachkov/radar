@@ -98,7 +98,7 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 ARTICLE = """
 Для этой карточки действует формат «Главное из статьи». В title назови автора или организацию и тему, явно укажи, если это прогноз. event – дата публикации, а не срок прогноза. Вместо what верни points – список из 4–7 разных неожиданных тезисов одного текста по убыванию интереса.
 Каждый пункт – {"text":"одно короткое предложение на русском до 145 знаков без маркера","quote":"дословный непрерывный фрагмент материала на языке источника, 5–10 слов в подтверждение тезиса"}. Сохрани числа, сроки, условия и степень уверенности автора. Различай прогноз, предложение и установленный факт. Не делай выводов по одному заголовку или прошлым карточкам. Меньше четырёх подкреплённых пунктов – верни пустой список points.
-В заголовке – только автор и предмет статьи, без перечисления тезисов. Дальше без вводных слов и повторов имени автора. Один пункт – одна мысль. Не соединяй разные прогнозы. Каждое утверждение должно следовать из места, откуда взят фрагмент. Приоритет у авторского текста. Если доступен только пересказ, напиши в doubt коротко «По пересказу …, оригинал недоступен». В links первым укажи адрес оригинала статьи, если есть.
+В заголовке – только автор и предмет статьи, без перечисления тезисов. Дальше сразу суть без вводных слов. Если в заголовке уже сказано, что это прогноз, в пунктах используй будущее время без меток «Прогноз», «считает» и повторов имени автора. Один пункт – одна мысль. Не соединяй разные прогнозы. Каждое утверждение должно следовать из места, откуда взят фрагмент. Приоритет у авторского текста. Если доступен только пересказ, напиши в doubt коротко «По пересказу …, оригинал недоступен». В links первым укажи адрес оригинала статьи, если есть. В why – конкретное последствие для читателя. Не повторяй angle.
 """
 
 
@@ -608,8 +608,10 @@ class Desk:
         ordered = sorted(found, key=lambda job: (bool(job["item"].get("post")), job is not found[0], -len(job["item"]["text"])))
         if story.get("article"):
             # A post can supply the only detailed account behind several bare links.
-            return [job for job in ordered if not job["item"].get("post")][:3] + [
-                job for job in ordered if job["item"].get("post")][:1]
+            posts = [job for job in ordered if job["item"].get("post")]
+            if posts:
+                feeds = [job for job in ordered if not job["item"].get("post")][:3]
+                return feeds + posts[:4 - len(feeds)]
         return ordered[:4]
 
     def article_body(self, job):
@@ -640,6 +642,11 @@ class Desk:
                 posts.append((job, dict(url=job["source_url"], text=feed, links=job["item"]["links"])))
         # An address of a post may be an advertisement, so without a choice the card leads to the post itself.
         spare = pages[0][1]["url"] if not members[0]["item"].get("post") else posts[0][1]["url"]
+        if is_article:
+            # Keep the lead address and pick the fullest evidence after opening the links.
+            lead = pages[:1] if not members[0]["item"].get("post") else []
+            pages = lead + sorted(pages[len(lead):], key=lambda pair: -len(pair[1]["text"]))
+            posts.sort(key=lambda pair: -len(pair[1]["text"]))
         pages = pages[:3] + posts[:1]
         texts = []
         links = list(dict.fromkeys(page["url"] for _, page in pages))
@@ -694,6 +701,11 @@ class Desk:
         text = {key: said(answer.get(key), size) for key, size in (("title", 140), ("what", 800), ("why", 300), ("try", 300), ("doubt", 300))}
         if is_article:
             text["what"] = answer["what"]
+            # Even one feed can submit the same article several times.
+            for old in reversed(past):
+                card = old["card"]
+                if card.get("article") and card["url"] == url and card["what"] == text["what"]:
+                    return dict(drop="repeat", before=old["assessment_id"])
         if not re.search(r"\w{5}", text["doubt"]):
             text["doubt"] = ""      # "null", "нет" and "–" are no doubt
         angle = answer.get("angle") if isinstance(answer.get("angle"), dict) else {}
