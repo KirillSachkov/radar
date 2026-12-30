@@ -1,13 +1,13 @@
 # Project settings
 
-Use `pipeline` for the order of work. These settings take priority in Radar.
+Use `pipeline` for the order of work.
 
 | Question | Here |
 | --- | --- |
 | Stage | In use since 29.12.2026: the owner's only news bot, with marks and a memory of sent stories that cannot be collected again. One reader and a way back that takes minutes, so delivery stays without a PR and CI |
-| Merge | Live: merge by itself |
+| Merge | Merge automatically after required review and checks |
 | Goal and principles | [compass.md](compass.md) |
-| After the merge | [Release](#release) at once when `radar/`, `config/` or `deploy/` changed |
+| After the merge | Run the [release](#release) procedure immediately only for changes to `radar/`, `config/` or `deploy/`. Merging itself does not deploy. |
 | Delivery | Main: a task branch, fresh `origin/main` brought in, then `git push origin HEAD:main`. No PR |
 | Workplace | A worktree `~/Worktrees/radar/<task>` from fresh `origin/main` with `RADAR_HORIZON_ROOT=~/Work/Content/radar/.local/horizon`, the build all copies share and only read: `radar.updates` and a new build get a root of their own. Preserve other writers' work |
 | Checks | Once before the merge: `python3 scripts/check.py`, offline, and `git diff --check origin/main...HEAD`. While working only the touched files: `python3 -m unittest tests.test_<name>` |
