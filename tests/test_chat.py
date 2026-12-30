@@ -32,3 +32,13 @@ class ChatTests(Stand):
         self.assertIn("public", notice["text"])
         self.assertNotIn("other", notice["text"])
         self.assertTrue(notice["disable_notification"])
+
+    def test_notice_with_lost_confirmation_is_not_replayed(self):
+        self.archive.grant(PROJECT, "feed:down")
+        Scheduler(self.archive, clock=lambda: datetime.fromisoformat(at("08:00")).timestamp()).schedule("feed:down")
+        self.wire.lost = "answer"
+        self.tick(at("08:31"))
+        self.restart()
+        self.wire.lost = None
+        self.tick(at("08:34"))
+        self.assertEqual(len(self.wire.sent()), 1)

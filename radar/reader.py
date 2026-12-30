@@ -72,24 +72,39 @@ class Reader(Bot):
                               AND status IN ('sending','unknown') AND attempted>?""",
                            (*self.scope, now.timestamp() - 900)).fetchone():
             return
-        seen = dict(self.db.execute("SELECT source,gap FROM bot_outages WHERE project=? AND recipient=?", self.scope))
         health = Scheduler(self.archive, clock=now.timestamp).health(self.project)
-        failed = [r for r in health if r["mode"] == "live" and r["warning"] and r["lag"] >= 1800
-                  and seen.get(r["source"]) != r["gap_since"]]
-        if not failed or not self.authorized(*self.scope):
+        broken = [r for r in health if r["mode"] == "live" and r["warning"] and r["lag"] >= 1800]
+        if not broken:
+            return
+        # Reserve before transport. A lost Telegram response must not start a flood.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if not self.authorized(*self.scope) or self._settings()["paused"]:
+                return
+            failed = []
+            for row in broken:
+                if self.db.execute("""INSERT INTO bot_outages
+                        SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM grants WHERE project=? AND source=?)
+                        ON CONFLICT(project,recipient,source) DO UPDATE SET gap=excluded.gap
+                        WHERE gap!=excluded.gap""",
+                        (*self.scope, row["source"], row["gap_since"], self.project, row["source"])).rowcount:
+                    failed.append(row)
+        if not failed:
             return
         names = ", ".join(escape(r["source"].removeprefix("feed:")) for r in failed[:12])
         more = f" и ещё {len(failed)-12}" if len(failed) > 12 else ""
         try:
             response = self.transport("sendMessage", self._reply(
                 f"Радар не может прочитать источники уже полчаса или дольше – {names}{more}."))
-        except (Rejected, OSError):
+        except Rejected:
+            with self.db:
+                self.db.executemany("""DELETE FROM bot_outages
+                    WHERE project=? AND recipient=? AND source=? AND gap=?""",
+                    [(*self.scope, r["source"], r["gap_since"]) for r in failed])
+            return
+        except OSError:
             return
         self.note(response, at)
-        with self.db:
-            self.db.executemany("""INSERT OR REPLACE INTO bot_outages
-                SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM grants WHERE project=? AND source=?)""",
-                [(*self.scope, r["source"], r["gap_since"], self.project, r["source"]) for r in failed])
 
     def listen(self, at):
         """Channels write after the news has come. The card itself then tells why the story is loud, without a new message."""

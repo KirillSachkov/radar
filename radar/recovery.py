@@ -46,6 +46,10 @@ def replay(archive, latest):
         for table in logs:
             if table in tables:
                 db.execute(f"INSERT INTO main.{table} SELECT * FROM journal.{table}")
+        if "bot_outages" in tables:
+            db.execute("DELETE FROM main.bot_outages")
+            db.execute("""INSERT INTO main.bot_outages SELECT o.* FROM journal.bot_outages o
+                          JOIN main.grants USING(project,source)""")
         if "bot_cards" in tables:
             db.execute("""INSERT INTO main.bot_cards SELECT c.* FROM journal.bot_cards c
                           JOIN main.assessments USING(assessment_id)""")
