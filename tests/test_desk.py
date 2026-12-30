@@ -65,11 +65,13 @@ class Model:
             stories = [dict(main=n, also=[], kind="tool", score=7, title="Вышел Beam", why="пригодится") for n in beam]
             if atlas and (not known or self.story):
                 stories.insert(0, dict(dict(main=atlas[0], also=atlas[1:], kind="news", score=9,
-                                            title="Вышел Atlas 2", why="касается работы"), **self.story))
+                                            title="Вышел Atlas 2", why="касается работы",
+                                            event=re.search(r"Сегодня (\d{4}-\d\d-\d\d)", system)[1], basis="Анонс автора"), **self.story))
             answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known and not self.story else [], left=[])
         else:
             title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
             answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", links=[1], **{"try": "Запусти пример."})
+            answer.update(event=re.search(r"Сегодня по Москве (\d{4}-\d\d-\d\d)", user)[1], earlier=0, basis="Анонс автора")
             answer.update(self.page)
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
@@ -158,6 +160,91 @@ class Stand(unittest.TestCase):
 
 
 class StreamTests(Stand):
+    def test_unknown_waits_once_across_restart_without_holding_the_next_story(self):
+        self.model.page = dict(event=None)
+        self.feed("feed:a", at("08:00"), "Atlas запуск")
+        self.tick(at("08:02"))
+        self.assertFalse(self.wire.cards())
+        self.restart()
+        self.model.page = {}
+        self.feed("feed:a", at("08:03"), "Beam уже здесь")
+        self.tick(at("08:05"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertIn("Beam", self.wire.cards()[0]["text"])
+        self.assertEqual(self.model.stages().count("card"), 2)
+        self.model.page = dict(event="2026-12-29")
+        self.tick(at("08:20"))
+        self.assertIn("Atlas", self.wire.cards()[1]["text"])
+
+    def test_only_important_news_from_previous_days_and_no_old_continuation(self):
+        for hour, event, level, sent in [(8, "2026-12-28", "news", 0), (9, "2026-12-26", "strong", 1),
+                                         (10, "2026-12-25", "urgent", 1), (11, "2026-12-29", "news", 2)]:
+            self.model.story = dict(level=level)
+            if hour >= 10:
+                self.model.story.update(sent="p1", fresh="Открыли доступ")
+            self.model.page = dict(event=event)
+            self.feed("feed:a", at(f"{hour}:00"), f"Atlas версия {'я'*hour}")
+            self.tick(at(f"{hour}:02"))
+            self.assertEqual(len(self.wire.cards()), sent, event)
+
+    def test_late_mark_can_be_undone_and_explanation_names_the_date(self):
+        self.feed("feed:a", at("08:00"), "Atlas")
+        self.tick(at("08:02"))
+        row = self.wire.cards()[0]["reply_markup"]["inline_keyboard"][1]
+        self.assertEqual(row[1]["text"], "Старое")
+        marked = self.command(row[1]["callback_data"], at("08:03"), callback="1", message=dict(message_id=1))
+        self.assertEqual(self.bot.feedback.list(PROJECT, str(USER), at=at("08:03"))[0]["action"], "late")
+        undo = marked["reply_markup"]["inline_keyboard"][1][1]
+        self.command(undo["callback_data"], at("08:04"), callback="2", message=dict(message_id=1))
+        self.assertFalse(self.bot.feedback.list(PROJECT, str(USER), at=at("08:04")))
+        self.command(row[-1]["callback_data"], at("08:05"), callback="3", message=dict(message_id=1))
+        self.assertIn("2026-12-29", self.wire.sent()[-1]["text"])
+
+    def test_unfamiliar_release_is_checked_against_public_reports_and_the_linked_original(self):
+        self.model.events = {"Atlas": dict(e="anthropic-rattle-language")}
+        self.desk.public = {"feed:news"}
+        self.feed("feed:news", at("06:21", 30), "Atlas Anthropic Rattle")
+        url = "https://news.example/22"
+        self.pages[url] = dict(url=url, text="What is Rattle?", links=["https://github.com/anthropics/rattle"])
+        original = "https://github.com/anthropics/rattle"
+        self.pages[original] = dict(url=original, text="Research preview. Initial release on Dec 17.", links=[])
+        self.model.page = dict(event=None, earlier=1)
+        rss = """<rss><channel><item><title>Anthropic launches Rattle</title>
+            <pubDate>Sat, 19 Dec 2026 10:00:00 GMT</pubDate></item></channel></rss>"""
+        with patch("radar.article.request", return_value=("https://news.google.com/", "application/xml", rss)):
+            self.tick(at("06:23", 30))
+        self.assertIn("Anthropic launches Rattle", self.model.prompts[-1][2])
+        self.assertIn("Initial release on Dec 17", self.model.prompts[-1][2])
+        self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["status"], "rejected")
+
+    def test_old_tool_needs_a_current_reason_and_an_undated_story_expires(self):
+        self.model.page = dict(event="2026-12-17")
+        self.feed("feed:a", at("08:00"), "Beam выпустили")
+        self.tick(at("08:02"))
+        self.assertFalse(self.wire.cards())
+        self.model.page = dict(finding="Сегодня вышел новый пример проверки кода")
+        self.feed("feed:a", at("08:10"), "Beam для проверки кода")
+        self.tick(at("08:12"))
+        self.assertIn("Почему сейчас", self.wire.cards()[0]["text"])
+        self.model.page = dict(event="2026-12-31")
+        self.feed("feed:b", at("08:20"), "Atlas запуск")
+        self.tick(at("08:22"))
+        self.model.page = dict(event="2026-12-29", basis="null")
+        self.tick(at("08:32"))
+        self.tick(at("08:52"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertEqual(search(self.archive.db, PROJECT, USER, "запуск", decisions=True)[0]["status"], "rejected")
+
+    def test_rattle_retelling_is_old_even_if_the_release_was_never_sent(self):
+        self.feed("feed:archive", at("21:00", 19), "Anthropic открыла Rattle для проверки кода")
+        self.feed("feed:news", at("06:21", 30), "Atlas: What is Rattle, Anthropic’s new programming language?")
+        self.model.story = dict(title="Anthropic представила Rattle", level="strong")
+        self.model.page = dict(event="2026-12-30", earlier=1, basis="Презентация Rattle")
+        self.tick(at("06:23", 30))
+        self.assertFalse(self.wire.cards())
+        self.assertIn("2026-12-19", search(self.archive.db, PROJECT, USER, "What is Rattle", decisions=True)[0]["reason"])
+        self.assertIn("открыла Rattle", self.model.prompts[-1][2])
+
     def test_article_reaches_chat_as_one_copyable_list_with_the_original_link(self):
         self.model.story = dict(kind="article", title="Прогноз команды Atlas на 2027 год")
         points = ["Спрос может удвоиться", "Упадут цены на API", "Вырастет выпуск роботов", "Агенты получат бюджеты"]
@@ -290,6 +377,7 @@ class StreamTests(Stand):
             self.tick(at(f"{hour}:02"))
             self.assertEqual(len(self.wire.cards()), 1)
             self.assertIn(reason, search(self.archive.db, PROJECT, USER, "рассказ " + "я" * hour, decisions=True)[0]["reason"])
+        self.model.story = dict(score=9, level="strong")
         self.model.page = dict(event="2026-12-28")
         self.feed("feed:b", at("11:00"), "Atlas, свежий рассказ")
         self.tick(at("11:02"))
@@ -463,7 +551,7 @@ class StreamTests(Stand):
         self.tick(at("08:02"))
         rows = self.wire.cards()[0]["reply_markup"]["inline_keyboard"]
         self.assertEqual([[b["text"] for b in row] for row in rows],
-                         [["👍 Нравится", "👎 Не нравится"], ["Повтор", "Почему здесь"]])
+                         [["👍 Нравится", "👎 Не нравится"], ["Повтор", "Старое", "Почему здесь"]])
         key = rows[0][0]["callback_data"].split()[1]
         marks = lambda when: [m["action"] for m in self.bot.feedback.list(PROJECT, str(USER), at=at(when))]
         # An older card has the button "write", and the previous version kept such marks.
@@ -778,7 +866,7 @@ class StreamTests(Stand):
         vendor, post = "https://vendor.example/atlas", "https://x.com/atlas/status/5"
         for numbers, expected in (([2], vendor), ([3], page), ([9], page), (["https://evil.example"], page), (None, page), ([3, 2], vendor),
                                   ([4], post), ([4, 2], post), ([2, 4], vendor), ([5], page), ([1, 4], page)):
-            with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", links=numbers)):
+            with patch.object(self.desk, "_ask", return_value=dict(title="Atlas", what="", why="", links=numbers, event="2026-12-29", basis="Анонс")):
                 card = self.desk.write(dict(story), [job], {page: self.pages[page]}, [], at("09:01"), [])
             self.assertEqual(card["url"], expected)
 

@@ -14,10 +14,10 @@ from .delivery import Later, Rejected
 from .events import moment
 from .scheduler import Scheduler
 
-MARKS = {"like": "👍 Нравится", "miss": "👎 Не нравится", "repeat": "Повтор",
+MARKS = {"like": "👍 Нравится", "miss": "👎 Не нравится", "repeat": "Повтор", "late": "Старое",
          "known": "Уже знал", "write": "Напишу пост"}      # the last two only under older cards
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
-         "known": "Учту: эту новость ты уже знал"}
+         "late": "Учту: новость опоздала", "known": "Учту: эту новость ты уже знал"}
 LEVELS = {"urgent": "🚨 Срочно", "strong": "🔥 Важное", "news": "📰 Новость"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 LATE = 1800         # seconds after which an unsent message comes without its sound
@@ -274,7 +274,7 @@ class Reader(Bot):
             on = mark in active
             return dict(text=("✓ " if on else "") + MARKS[mark], callback_data=("undo-" if on else "") + f"{mark} {key}")
 
-        return [[button("like"), button("miss")], [button("repeat"), dict(text="Почему здесь", callback_data="why " + key)]]
+        return [[button("like"), button("miss")], [button("repeat"), button("late"), dict(text="Почему здесь", callback_data="why " + key)]]
 
     def heading(self, job):
         """What kind of news it is, before a word of it is read."""
@@ -295,6 +295,8 @@ class Reader(Bot):
         lines = [f'{self.heading(job)}\n<b>{escape(card["title"])}</b>']
         if card.get("before") and not self.first(job) and (old := self.store.get(self.project, card["before"])):
             lines.append(f'Раньше приходило: «{escape(old["card"]["title"])}»')
+        if card.get("finding"):
+            lines.append(f'<b>Почему сейчас:</b> {escape(card["finding"])}')
         if card["what"]:
             lines.append(escape(card["what"]))
         lines.append(f'<b>{"Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
@@ -397,6 +399,8 @@ class Reader(Bot):
     def why(self, job):
         lines = [f'<b>{escape(job["change"]["summary"])}</b>',
                  f'Оценка {job["score"]} из 10. {escape(job["reason"])}']
+        if job["card"].get("event"):
+            lines.append(f'Событие {job["card"]["event"]} – {escape(job["card"]["basis"])}')
         evidence = sorted(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
         seen = [f'{self.when(e["published_at"], e.get("whole_day"))} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
         lines.append(f"<b>Публикации: {len(evidence)}</b>\n" + "\n".join(seen))

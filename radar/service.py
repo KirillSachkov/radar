@@ -200,7 +200,8 @@ def desk(archive, name, options, folder, **replace):
 
     return Desk(archive, name, options["recipient"], reader=models("reader"), editor=models("editor"),
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"),
-                **{"own": [source for source, entry in options.get("entries", {}).items() if entry.get("role") == "own"], **replace})
+                **{"own": [source for source, entry in options.get("entries", {}).items() if entry.get("role") == "own"],
+                   "public": list(options.get("entries", {})), **replace})
 
 
 def desk_step(editor, bot, at):
