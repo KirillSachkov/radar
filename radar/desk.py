@@ -17,6 +17,7 @@ from . import article
 from .archive import digest, encode, utc
 from .assessments import Assessments
 from .buzz import Buzz, began, key as named, loud, times
+from .coverage import daily
 from .events import moment
 from .feedback import Feedback
 from .models import ZONE
@@ -824,6 +825,8 @@ class Desk:
             return report
         self.begin(at)
         self.expire(at)
+        if not paused:
+            daily(self, at, WINDOW)
         try:
             report["reviewed"] = self.review(at)
             report["raised"] = self.listen(at)

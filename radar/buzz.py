@@ -130,7 +130,7 @@ class Buzz:
 
 class View:
     """The channels at one moment. Cheap to ask about many stories."""
-    def __init__(self, buzz, at):
+    def __init__(self, buzz, at, span=SPAN):
         start = utc((moment(at) - PERIOD).isoformat())
         rows = buzz.db.execute("SELECT event FROM desk_events WHERE project=? AND at>=? AND at<=?",
                                (buzz.project, start, utc(at))).fetchall()
@@ -144,7 +144,7 @@ class View:
                 JOIN assessments a USING(assessment_id)
                 LEFT JOIN channel_posts c ON c.source=e.source AND c.post=e.post
                 WHERE e.project=? AND e.channel IS NOT NULL AND e.at>=? AND e.at<=? ORDER BY e.at""",
-                (buzz.project, utc((moment(at) - SPAN).isoformat()), utc(at))):
+                (buzz.project, utc((moment(at) - span).isoformat()), utc(at))):
             # A fresh post is still collecting its views, so its response can only be understated.
             answer = shares(row, normal.get(row["source"])) if row["views"] is not None else None
             self.posts.append(dict(row, times=answer or 0))
