@@ -69,7 +69,7 @@ def told(found):
     single = len(found["channels"]) % 10 == 1 and len(found["channels"]) % 100 != 11
     text = f'Об этом {"пишет" if single else "пишут"} {count(len(found["channels"]))}: {", ".join(names)}' + (f" и ещё {more}" if more > 0 else "")
     if found["times"] >= LIVELY:
-        text += f'. Отклик у «{found["channels"][found["top"]]}» – {"больше " if found["times"] >= TOP else ""}{times(found["times"])} к обычному'
+        text += f'. Отклик у «{found["channels"][found["top"]]}» – {"от " if found["times"] >= TOP else ""}{times(found["times"])} к обычному'
     return text + "."
 
 
@@ -105,7 +105,9 @@ def parts(jobs):
 def allowed(db, project, found):
     """A withdrawn channel is not named any more, also in a card that came with it."""
     names = {source: name for source, name in found["channels"].items()
-             if db.execute("SELECT 1 FROM grants WHERE project=? AND source=?", (project, source)).fetchone()}
+             if db.execute("""SELECT 1 FROM desk_events JOIN grants USING(project,source)
+                              WHERE project=? AND source=? AND assessment_id=?""",
+                           (project, source, found["proof"][source])).fetchone()}
     return dict(found, channels=names, times=found["times"] if found["top"] in names else 0)
 
 
@@ -159,12 +161,14 @@ class View:
 
         A story and its continuation often have one key, so by the key a post belongs to the part it followed,
         unless the editor joined it with one of the other parts."""
-        best, names = defaultdict(float), {}
+        best, names, proof = defaultdict(float), {}, {}
         for post in self.posts:
             timely = (not after or moment(post["at"]) >= moment(after)) and (not until or moment(post["at"]) < moment(until))
             if (post["assessment_id"] in stories or post["story"] in stories
                     or timely and post["story"] not in others and any(self.alike(post["event"], event) for event in events if event)):
                 names.setdefault(post["source"], post["channel"])
-                best[post["source"]] = max(best[post["source"]], post["times"])
+                source = post["source"]
+                if source not in proof or post["times"] > best[source]:
+                    best[source], proof[source] = post["times"], post["assessment_id"]
         top = max(best, key=best.get, default=None)
-        return dict(channels=names, times=round(best[top], 1) if top else 0, top=top)
+        return dict(channels=names, proof=proof, times=best[top] if top else 0, top=top)

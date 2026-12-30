@@ -52,7 +52,7 @@ TRIAGE = """Ты разбираешь поток новостей для одн�
 Суди по сути события, а не по громкости заголовка. Одно событие у разных изданий получает одну оценку: повторы склеят позже.
 Пост Telegram-канала оценивай по событию, о котором он рассказывает. Реклама, розыгрыш, скидка, анонс эфира, личная заметка – 0–2.
 
-e – короткая метка события латиницей через дефис: компания, продукт, что случилось. Например "openai-gpt-6-3-astra-release", "google-gemini-code-stolen", "openai-codex-limits-reset". Записи об одном событии на любых языках получают одну метку. Оценка ниже 4 или события нет – null.
+e – короткая метка события латиницей через дефис: компания, продукт, что случилось. Например "openai-gpt-6-3-astra-release", "google-gemini-code-stolen", "openai-codex-limits-reset". Записи об одном событии на любых языках получают одну метку. Оценка ниже 3 или события нет – null.
 
 Ответ – JSON {"items":[{"n":номер,"s":оценка 0–10,"e":"метка" или null,"why":"причина по-русски, до 8 слов"}]}, по одному объекту на каждую запись.""" + TASTE
 
@@ -300,7 +300,10 @@ class Desk:
         """A useless answer is dropped: the next attempt must be a new request."""
         # An unanswered call keeps its reservation. The next attempt is a new request.
         held = len(models.outstanding(self.project))
-        reply = models.complete(self.project, [j["version_id"] for j in jobs], instruction=system + (self.taste(at, jobs) if taste else ""),
+        versions = [j["version_id"] for j in jobs]
+        if stage in ("choice", "card"):
+            prompt += self.authored(at, versions)
+        reply = models.complete(self.project, versions, instruction=system + (self.taste(at, jobs) if taste else ""),
                                 user_prompt=prompt, stage=stage, at=at, profile="desk", context=f"{context}:{held}")
         value = reply.pop("value", "")
         calls.append(dict(reply, stage=stage))
@@ -470,19 +473,23 @@ class Desk:
                 self._finish(job, status="pending", lost=False)
         return len(found)
 
-    def authored(self, at):
+    def authored(self, at, versions):
         """What the reader published himself lately. Greetings and announcements say nothing about his subjects."""
         found = []
         for row in self.db.execute("""
-                SELECT p.source,v.content,c.topic FROM publications p JOIN grants g ON g.source=p.source AND g.project=?
+                SELECT p.source,v.id,v.content,c.topic FROM publications p JOIN grants g ON g.source=p.source AND g.project=?
                 JOIN versions v ON v.id=(SELECT max(id) FROM versions WHERE publication_id=p.id)
                 LEFT JOIN channel_posts c ON c.source=p.source AND c.post=p.external_id
                 WHERE p.source IN (SELECT value FROM json_each(?))""", (self.project, json.dumps(sorted(self.own)))):
             content = json.loads(row["content"])
             title, published = plain(content.get("title"), 120), content.get("published_at")
             if title and published and row["topic"] != "личное и анонсы" and timedelta() <= moment(at) - moment(published) <= MEMORY:
-                found.append((utc(published), title))
-        return "\n\nЧитатель сам публиковал:\n" + "\n".join(f"{day[:10]} {title}" for day, title in sorted(found)[-OWN:]) if found else ""
+                inputs = self.editor._inputs(self.project, [row["id"]], at)
+                if inputs and all(route.url in json.loads(inputs[0]["providers"]) for route in self.editor.text):
+                    found.append((utc(published), title, row["id"]))
+        found = sorted(found)[-OWN:]
+        versions.extend(version for _, _, version in found)
+        return "\n\nЧитатель сам публиковал:\n" + "\n".join(f"{day[:10]} {title}" for day, title, _ in found) if found else ""
 
     def begin(self, at):
         """When the stream started. Candidates left from the digests before it are closed, only the latest go on."""
@@ -538,7 +545,7 @@ class Desk:
     def choose(self, jobs, past, at, calls):
         """Every candidate gets one of three answers: a story, a repeat of a sent card, or a reason to skip it."""
         today = moment(at).astimezone(ZONE).date().isoformat()
-        prompt = "Записи:\n" + listed(jobs, past, self.buzz.look(at)) + prior(past, near(jobs, past), at) + self.authored(at)
+        prompt = "Записи:\n" + listed(jobs, past, self.buzz.look(at)) + prior(past, near(jobs, past), at)
         answer = self._ask(self.editor, "choice", edited, CHOICE.format(today=today), prompt, jobs, at, calls)
         if not answer:
             raise Paused("invalid")
@@ -616,7 +623,7 @@ class Desk:
                   + "\n\nМатериалы:\n\n" + "\n\n".join(texts)
                   + "\n\nАдреса:\n" + "\n".join(f"{n}. {link}" for n, link in enumerate(links, 1))
                   + prior(past, near(members, past) | {n for n, job in enumerate(past, 1) if job["assessment_id"] == story.get("before")},
-                          at, titles=False) + self.authored(at))
+                          at, titles=False))
         if "draft" not in story:
             answer = self._ask(self.editor, "card", written, CARD, prompt, [job for job, _ in pages], at, calls,
                                story["main"][:16])

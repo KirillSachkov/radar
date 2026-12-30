@@ -88,6 +88,28 @@ class BuzzTests(test_pulse.PulseTests):
         job, = self.desk.since(at("12:15"), status="selected")
         self.assertIn("Об этом пишут 3 канала: Канал a, Канал c, Канал d.", self.bot.card(job))
 
+        self.archive.erase("feed:c", "50")
+        self.assertNotIn("Почему шумят", self.bot.card(job))
+
+    def test_below_threshold_does_not_trigger_a_card(self):
+        self.history()
+        self.model.events = {"Atlas": dict(e="atlas-release", s=4), "другом": dict(e="other-event", s=3)}
+        self.say("a", "Atlas вышел у всех", at("12:05"))
+        self.say("b", "Atlas вышел у всех", at("12:05"), "1.42K", 14)
+        self.tick(at("12:07"))
+        self.tick(at("12:09"))
+        self.assertFalse(self.wire.cards())
+
+    def test_forbidden_own_title_stays_private(self):
+        self.desk.own = {"feed:videos"}
+        self.feed("feed:videos", at("07:00"), "Ролик: сравнил Atlas и Beam")
+        self.models.allow(PROJECT, "feed:videos", providers=[])
+        self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
+        self.tick(at("08:02"))
+        self.assertEqual(len(self.wire.cards()), 1)
+        for _, _, user in self.model.prompts:
+            self.assertNotIn("сравнил Atlas", user)
+
     def test_a_story_and_its_continuation_count_their_own_channels(self):
         self.model.events = {"Atlas": dict(e="vendor-atlas-2-release"), "Атлас": dict(e="vendor-atlas-2-release", s=3)}
         def say(names, clock, first):
