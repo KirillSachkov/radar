@@ -33,6 +33,32 @@ def groups(view):
     return clusters
 
 
+def compare(view, known):
+    """An explicit editorial link also identifies the event for its other channels."""
+    bounds = parts([dict(job, card=job.get("card", {})) for job in known.values()])
+    matched = {key: [] for key in known}
+    missing = []
+    for cluster in groups(view):
+        linked = {p["story"] or p["assessment_id"] for p in cluster} & known.keys()
+        rest = []
+        for post in cluster:
+            key = post["story"] or post["assessment_id"]
+            if key not in known:
+                stamp = moment(post["at"])
+                key = next((k for k, job in reversed(known.items())
+                            if abs(stamp - moment(job["change"]["event_at"])) <= SPAN
+                            and (not bounds[k]["after"] or stamp >= moment(bounds[k]["after"]))
+                            and (not bounds[k]["until"] or stamp < moment(bounds[k]["until"]))
+                            and (k in linked or job.get("event") and view.alike(post["event"], job["event"]))), None)
+            if key:
+                matched[key].append(post)
+            else:
+                rest.append(post)
+        if rest:
+            missing.append(rest)
+    return matched, missing
+
+
 def daily(desk, at, window):
     """One fresh representative per missed story goes through the normal editor."""
     slot = "coverage:" + moment(at).astimezone(ZONE).date().isoformat()
@@ -40,23 +66,20 @@ def daily(desk, at, window):
         return
     view = desk.buzz.look(at)
     waiting = desk.since(at, window, "pending")
-    known = desk.sent(at) + waiting
+    known = {j["assessment_id"]: j for j in desk.sent(at) + waiting}
+    _, missing = compare(view, known)
     found = []
-    for cluster in groups(view):
+    for cluster in missing:
         if len({p["source"] for p in cluster}) < LOUD:
             continue
-        event = cluster[0]["event"]
         jobs = [desk.store.get(desk.project, p["assessment_id"]) for p in cluster]
-        if any(j.get("checked") or j.get("merged_into") or j["status"] != "rejected" for j in jobs):
-            continue
-        if any(j.get("event") and view.alike(event, j["event"]) for j in known):
+        if any(j.get("checked") or j["status"] != "rejected" for j in jobs):
             continue
         fresh = [j for j in jobs if j["stage"] in ("triage", "choice")
                  and moment(j["change"]["event_at"]) >= moment(at) - window]
         if fresh:
             job = max(fresh, key=lambda j: (j["score"], j["at"]))
             found.append(job)
-            known.append(job)
     with desk.db:
         desk.db.execute("INSERT INTO desk_slots(project,slot,at,state,progress) VALUES (?,?,?,'done',?)",
                         (desk.project, slot, at, json.dumps(dict(candidates=len(found)))))
@@ -86,25 +109,10 @@ def week(db, project, user, at):
             ORDER BY d.attempted""", (project, user, (start - SPAN).timestamp(), now.timestamp())):
         job = json.loads(row[0])
         sent[job["assessment_id"]] = dict(job, delivered=datetime.fromtimestamp(row[1], ZONE))
-    bounds = parts(sent.values())
     view = View(SimpleNamespace(db=db, project=project), at, span=now-start+SPAN)
-    matched = {key: [] for key in sent}
-    unmatched = []
-    for post in view.posts:
-        key = post["story"] or post["assessment_id"]
-        if key not in sent:
-            key = next((k for k, job in reversed(sent.items()) if job.get("event")
-                        and abs(moment(post["at"]) - moment(job["change"]["event_at"])) <= SPAN
-                        and (not bounds[k]["after"] or moment(post["at"]) >= moment(bounds[k]["after"]))
-                        and (not bounds[k]["until"] or moment(post["at"]) < moment(bounds[k]["until"]))
-                        and view.alike(post["event"], job["event"])), None)
-        if key:
-            matched[key].append(post)
-        else:
-            unmatched.append(post)
+    matched, missing = compare(view, sent)
     missed = []
-    view.posts = unmatched
-    for cluster in groups(view):
+    for cluster in missing:
         channels = {p["source"] for p in cluster}
         if len(channels) < LOUD or moment(cluster[-1]["at"]) < start:
             continue
@@ -126,7 +134,7 @@ def week(db, project, user, at):
         posts = matched[key]
         lead = None
         if posts:
-            lead = (moment(posts[0]["at"]) - when).total_seconds() / 60
+            lead = (min(moment(p["at"]) for p in posts) - when).total_seconds() / 60
             leads.append(lead)
         mark = db.execute("""SELECT active FROM feedback WHERE project=? AND user=? AND assessment_id=?
                              AND action='repeat' AND at<=? ORDER BY at DESC,rowid DESC LIMIT 1""",
@@ -149,5 +157,7 @@ if __name__ == "__main__":
     with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
-        user, = db.execute("SELECT recipient FROM bot_recipients WHERE project=?", (args.project,)).fetchone()
-        print(json.dumps(week(db, args.project, user, datetime.now(ZONE).isoformat()), ensure_ascii=False, indent=2))
+        recipient = db.execute("SELECT recipient FROM bot_recipients WHERE project=?", (args.project,)).fetchone()
+        if not recipient:
+            parser.error("У проекта нет получателя")
+        print(json.dumps(week(db, args.project, recipient[0], datetime.now(ZONE).isoformat()), ensure_ascii=False, indent=2))
