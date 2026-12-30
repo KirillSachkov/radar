@@ -817,7 +817,8 @@ class Desk:
                     fallback = freshness.verdict(story, [], at, story.get("level") in RINGS)
                     if story.get("article"):
                         cards[story["main"]] = dict(drop="insufficient")
-                    elif story.get("reports", True) or fallback.get("drop"):
+                    elif (story.get("reports", True) or fallback.get("drop")
+                          or any(jobs[k].get("check_after") for k in [story["main"], *story["also"]] if k in jobs)):
                         cards[story["main"]] = dict(drop="unknown")
                     else:
                         # Only a dated announcement without possible earlier reports can use the editor's words.

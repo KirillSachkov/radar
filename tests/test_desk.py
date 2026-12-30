@@ -229,6 +229,7 @@ class StreamTests(Stand):
         with patch("radar.article.request", side_effect=TimeoutError):
             for minute in range(23, 58):
                 self.tick(at(f"06:{minute}", 30))
+                self.pages[original]["text"] = ""   # The second check cannot recover the original.
         self.assertFalse(self.wire.cards())
         self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["stage"], "freshness")
 
