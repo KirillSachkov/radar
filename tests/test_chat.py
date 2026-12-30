@@ -13,7 +13,8 @@ class ChatTests(Stand):
             self.assertNotIn("Меню", str(reply))
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2")
         self.tick(at("08:02"))
-        key = self.wire.cards()[0]["reply_markup"]["inline_keyboard"][1][1]["callback_data"]
+        rows = self.wire.cards()[0]["reply_markup"]["inline_keyboard"]
+        key = next(b["callback_data"] for row in rows for b in row if b["text"] == "Почему здесь")
         reply = self.command(key, at("08:03"), callback="why")
         self.assertIn("касается работы", reply["text"])
         self.assertNotIn("Меню", str(reply))
