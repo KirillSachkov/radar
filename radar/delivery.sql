@@ -22,3 +22,10 @@ CREATE INDEX IF NOT EXISTS bot_assessment ON bot_cards(assessment_id);
 CREATE TABLE IF NOT EXISTS bot_replies (
     project TEXT, recipient INTEGER, message_id INTEGER, at REAL, PRIMARY KEY (project,recipient,message_id)
 );
+
+-- One quiet notice per uninterrupted gap, even if the chat process restarts.
+CREATE TABLE IF NOT EXISTS bot_outages (
+    project TEXT, recipient INTEGER, source TEXT, gap TEXT NOT NULL,
+    PRIMARY KEY(project,recipient,source),
+    FOREIGN KEY(project,source) REFERENCES grants ON DELETE CASCADE
+);

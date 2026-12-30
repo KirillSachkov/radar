@@ -42,12 +42,7 @@ class MemoryTests(Stand):
         self.tick(at("08:02"))
         self.assertEqual(self.wire.calls, [])
         self.assertIn("p1. 2026-12-20 Вышел Atlas 2 — Стало дешевле.", self.model.prompts[-1][2])
-        found = self.command("/archive atlas", at("08:03"))
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", found["text"])
-        self.assertIn("прислал прежний бот", found["text"])
-        for row in found["reply_markup"]["inline_keyboard"][0]:
-            self.command(row["callback_data"], at("08:04"), callback=row["text"])
-        self.assertTrue(any("Прислал прежний бот 20 декабря" in call["text"] for call in self.wire.sent()))
+        self.assertEqual(self.desk.since(at("08:03"), status="rejected")[0]["stage"], "repeat")
         # The same publication from the same feed: the address tells, when the editor took it for a new story.
         self.model.story = dict(score=9)
         self.archive.db.execute("UPDATE assessments SET at='2026-12-28T20:00:00' WHERE status='carried'")
@@ -77,4 +72,4 @@ class MemoryTests(Stand):
         system = self.model.prompts[-1][1]
         self.assertIn("m1. мимо, идея поста: Рецепт шарлотки", system)
         self.assertNotIn("m12.", system)            # not every mark in every question
-        self.assertIn("Повлияла отметка «мимо, идея поста»: Рецепт шарлотки", self.command("/marks", at("09:03"))["text"])
+        self.assertNotIn("swayed", self.desk.since(at("09:03"), status="rejected")[-1])

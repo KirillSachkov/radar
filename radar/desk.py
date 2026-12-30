@@ -248,7 +248,6 @@ class Desk:
         self.tried = None           # when the last of them was tried
         self.sure = False           # the editor's last answer was useful
         self.lines = None           # stories the digests sent as one line, before the stream
-        self.marks = []
         self.sorting = None, 0      # when the topics of channel posts may be asked again, and failures in a row
 
     # Snapshots
@@ -268,7 +267,7 @@ class Desk:
     def taste(self, at, jobs):
         """The profile, the latest marks and the older ones about something similar: every mark counts, but they do not
         all fit into every question. A mark on the card is a stronger word than the profile."""
-        text, self.marks = "\n\n" + self.interests.strip(), []
+        text = "\n\n" + self.interests.strip()
         if not self.feedback.learning(self.project, self.user, at=at):
             return text
         names = dict(like="интересно", write="напишет пост", save="сохранил", miss="мимо",
@@ -282,20 +281,11 @@ class Desk:
                 texts.append(" ".join([job["change"]["summary"], *(e["title"] for e in job["change"]["evidence"])]))
         old = len(marks) - LATEST
         shown = alike(jobs, texts[:old], ALIKE) if old > 0 else ()
-        self.marks = [mark for n, mark in enumerate(marks, 1) if n > old or n in shown]
-        if self.marks:
+        shown_marks = [mark for n, mark in enumerate(marks, 1) if n > old or n in shown]
+        if shown_marks:
             text += ("\n\nОтметки читателя, последние и о похожем, они важнее описания:\n"
-                     + "\n".join(f'm{n}. {mark["mark"]}: {mark["title"]}' for n, mark in enumerate(self.marks, 1))
-                     + '\nЕсли отметка изменила твоё решение о записи, добавь в объект этой записи её номер: "mark":"m2". '
-                       'Не изменила – ничего не добавляй.')
+                     + "\n".join(f'm{n}. {mark["mark"]}: {mark["title"]}' for n, mark in enumerate(shown_marks, 1)))
         return text
-
-    def swayed(self, row):
-        """The mark a model names as the reason of its decision. The reader sees it under the news."""
-        found = re.fullmatch(r"m(\d{1,3})", str(row.get("mark")))
-        if found and 0 < int(found[1]) <= len(self.marks):
-            return dict(swayed=self.marks[int(found[1])-1])
-        return {}
 
     def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context="", taste=True):
         """A useless answer is dropped: the next attempt must be a new request."""
@@ -405,7 +395,7 @@ class Desk:
                 for verdict in rows(answer, "items"):
                     number, value = verdict.get("n"), score(verdict.get("s"))
                     if type(number) is int and 0 < number <= len(asked) and value is not None:
-                        asked[number-1].update(score=value, reason=said(verdict.get("why"), 200), event=named(verdict.get("e")) if value >= MENTION else None, **self.swayed(verdict))
+                        asked[number-1].update(score=value, reason=said(verdict.get("why"), 200), event=named(verdict.get("e")) if value >= MENTION else None)
             if not any("score" in job for job in batch):
                 # One headline can spoil the answer about its whole batch, so the batch is halved.
                 self.garbled += 1
@@ -501,7 +491,7 @@ class Desk:
             self.db.execute("BEGIN IMMEDIATE")
             for job in self.since(at, status="pending"):
                 if (job["score"] or 0) < CANDIDATE or moment(job["change"]["event_at"]) < moment(at) - BACKLOG:
-                    self._finish(job, status="rejected", stage="room", swayed=None)
+                    self._finish(job, status="rejected", stage="room")
             self.db.execute("INSERT INTO desk_slots(project,slot,at,state,progress) VALUES (?,'stream',?,'done','{}')",
                             (self.project, at))
         return at
@@ -513,7 +503,7 @@ class Desk:
                                        (self.project,)).fetchall():
                 job = json.loads(row[0])
                 if job["profile"] == "desk" and moment(job["change"]["event_at"]) < moment(at) - WINDOW:
-                    self._finish(job, status="rejected", stage="expired", swayed=None)
+                    self._finish(job, status="rejected", stage="expired")
 
     # Rounds of the stream
 
@@ -550,7 +540,7 @@ class Desk:
         answer = self._ask(self.editor, "choice", edited, CHOICE.format(today=today), prompt, jobs, at, calls)
         if not answer:
             raise Paused("invalid")
-        taken, stories, repeats, left, marked = set(), [], {}, {}, {}
+        taken, stories, repeats, left = set(), [], {}, {}
         def pick(n):
             if type(n) is int and 0 < n <= len(jobs) and n not in taken:
                 taken.add(n)
@@ -576,19 +566,16 @@ class Desk:
                 repeats.update(dict.fromkeys(keys, past[before-1]["assessment_id"]))
             elif worth < SEND:
                 left.update(dict.fromkeys(keys, said(story.get("why"), 200) or "Недостаточно важно"))
-                marked[main] = self.swayed(story)
             else:
                 level = story["level"] if story.get("level") in LEVELS else "news"
                 stories.append(dict(
                     main=main, also=keys[1:], kind="tools" if story.get("kind") == "tool" else "news", score=worth,
                     level=level, urgent=level in RINGS, title=said(story.get("title"), 200) or job["item"]["title"],
-                    why=said(story.get("why"), 300), **(dict(before=past[before-1]["assessment_id"], fresh=fresh) if before else {}),
-                    **self.swayed(story)))
+                    why=said(story.get("why"), 300), **(dict(before=past[before-1]["assessment_id"], fresh=fresh) if before else {})))
         for row in rows(answer, "left"):
             if key := pick(row.get("n")):
                 left[key] = said(row.get("why"), 200) or "Недостаточно важно"
-                marked[key] = self.swayed(row)
-        return dict(stories=sorted(stories, key=lambda story: -story["score"]), repeats=repeats, left=left, marked=marked)
+        return dict(stories=sorted(stories, key=lambda story: -story["score"]), repeats=repeats, left=left)
 
     def members(self, story, jobs):
         """The main publication, then the fullest of the others, retellings of channels last."""
@@ -768,8 +755,7 @@ class Desk:
                 if key in choice["repeats"]:
                     self._repeat(job, choice["repeats"][key])
                 elif key in choice["left"]:
-                    self._finish(job, status="rejected", stage="choice", reason=choice["left"][key],
-                                 **{"swayed": None, **choice["marked"].get(key, {})})
+                    self._finish(job, status="rejected", stage="choice", reason=choice["left"][key])
                 elif key not in stories:
                     # The model lost the entry. It is asked about once more.
                     self._finish(job, **(dict(status="rejected", stage="choice", reason="Редактор не дал решения")
@@ -778,7 +764,7 @@ class Desk:
 
     def _repeat(self, job, before):
         old = self.store.get(self.project, before)
-        self._finish(job, status="rejected", stage="repeat", merged_into=before, swayed=None,
+        self._finish(job, status="rejected", stage="repeat", merged_into=before,
                      reason=f'Уже приходило: «{old["card"]["title"]}»' if old else "Уже приходило")
 
     def _publish(self, slot, at, progress, story, jobs, on_saved):
@@ -793,7 +779,7 @@ class Desk:
                     if drop == "repeat":
                         self._repeat(one, card["before"])
                     else:
-                        self._finish(one, status="rejected", stage="choice", swayed=None,
+                        self._finish(one, status="rejected", stage="choice",
                                      reason=f'Старое: событие было {card["event"]}')
                 return 0
             change = job["change"]
@@ -805,10 +791,9 @@ class Desk:
             if loud(voices):
                 card["buzz"] = voices
             self._finish(job, status="selected", stage="choice", reason=story["why"], purpose=story["kind"], at=at, score=story["score"],
-                         urgent=story["urgent"], level=level, card=card, cost=sum(call.get("cost", 0) for call in progress["calls"]),
-                         swayed=story.get("swayed"))
+                         urgent=story["urgent"], level=level, card=card, cost=sum(call.get("cost", 0) for call in progress["calls"]))
             for other in also:
-                self._finish(other, status="rejected", stage="repeat", merged_into=job["assessment_id"], swayed=None,
+                self._finish(other, status="rejected", stage="repeat", merged_into=job["assessment_id"],
                              reason=f'Та же новость, что «{card["title"]}»')
             edition = dict(project=self.project, at=at, mode="live", revision=self.revision, overview={}, markdown={},
                            edition_id=digest([self.project, slot, story["main"]]), assessment_ids=[job["assessment_id"]])

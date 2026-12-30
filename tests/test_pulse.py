@@ -1,7 +1,7 @@
 """What works in channels and the ideas for posts. The model and the pages are recorded."""
 import unittest
 
-from radar import pages, pulse
+from radar import pages, pulse, lookup
 from tests.test_desk import PROJECT, URL, Stand, at
 
 
@@ -37,11 +37,11 @@ class PulseTests(Stand):
         # A big channel with the same posts must not outweigh the others.
         self.channel("feed:big", channel(*[post(n, f"Взлом дня {n}", 20 + n, "2.5M", 900) for n in range(6)]), at("08:00"))
         self.tick(at("15:00"))
-        text = self.command("/channels", at("15:01"))["text"]
-        self.assertIn("Постов: 24, каналов: 4", text)
-        self.assertRegex(text, r"Темы</b>\n×1,0 происшествия и безопасность – постов 21, каналов 4")
-        self.assertRegex(text, r"Мало данных</b>\n×3,0 инструменты и сервисы – постов 3, каналов 3")
-        self.assertIn("Новый инструмент для голоса</a> · Канал a, 3 000 просмотров, ×3,0 к обычному", text)
+        data = lookup.response(self.archive.db, PROJECT, at("15:01"))
+        self.assertEqual(data["posts"], 24)
+        self.assertEqual([(t["times"], t["posts"], t["channels"], t["small"]) for t in data["topics"]],
+                         [(3, 3, 3, True), (1, 21, 4, False)])
+        self.assertEqual(data["examples"][0]["views"], 3000)
         self.assertEqual(self.model.stages(), ["topics"])
         self.tick(at("16:00"))
         self.assertEqual(self.model.stages(), ["topics"])
@@ -69,7 +69,7 @@ class PulseTests(Stand):
         self.assertEqual((topic["times"], topic["posts"], topic["channels"]), (.9, 22, 3))
         self.history()
         self.archive.erase("feed:a", "9")
-        self.assertIn("Что заходит", self.command("/channels", at("15:01"))["text"])
+        self.assertEqual(lookup.response(self.archive.db, PROJECT, at("15:01"))["posts"], 17)
 
 
 if __name__ == "__main__":

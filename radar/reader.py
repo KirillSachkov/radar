@@ -12,33 +12,17 @@ from .bot import Bot
 from .buzz import Buzz, allowed, loud, parts, told
 from .delivery import Later, Rejected
 from .events import moment
-from .pulse import Pulse, solid, times
 from .scheduler import Scheduler
 
-MENU = {"За сутки": "current", "Инструменты": "tools", "Инфоповоды": "ideas", "Каналы": "channels", "Не вошло": "archive", "Избранное": "favorites",
-        "Источники": "sources", "Настройки": "settings"}
 MARKS = {"like": "👍 Нравится", "miss": "👎 Не нравится", "repeat": "Повтор",
          "known": "Уже знал", "write": "Напишу пост"}      # the last two only under older cards
 TOAST = {"like": "Учту: такого побольше", "miss": "Учту: такого поменьше", "repeat": "Учту: это уже было",
          "known": "Учту: эту новость ты уже знал"}
 LEVELS = {"urgent": "🚨 Срочно", "strong": "🔥 Важное", "news": "📰 Новость"}
-STAGES = {"triage": "разбор", "choice": "выбор", "card": "карточки",
-          "urgent": "срочное", "topics": "темы каналов", "ideas": "инфоповоды"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-STATES = {"failure": "не ответил", "blocked": "закрыл доступ", "partial_failure": "ответил не полностью",
-          "adapter_error": "сбой при чтении", "invalid_packet": "ответ не разобран", "pending": "ещё не читался"}
-PAGE = 8
 LATE = 1800         # seconds after which an unsent message comes without its sound
 HEARD = 2 * 86400   # seconds after which a card no longer follows the channels
 PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
-
-
-def rubles(amount):
-    return f"{amount / 1e6:.2f}".replace(".", ",") + " ₽"
-
-
-def minutes(seconds):
-    return "меньше минуты" if seconds < 60 else f"{round(seconds / 60)} мин" if seconds < 5400 else f"{seconds / 3600:.1f} ч".replace(".", ",")
 
 
 def safe(url):
@@ -75,6 +59,37 @@ class Reader(Bot):
         if self.authorized(*self.scope) and self.settle(at):
             super().tick(at=at)
             self.listen(at)
+            self.warn(at)
+
+    warned_at = None
+
+    def warn(self, at):
+        now = moment(at)
+        if self._settings()["paused"] or self.warned_at and now - self.warned_at < timedelta(minutes=1):
+            return
+        self.warned_at = now
+        if self.db.execute("""SELECT 1 FROM bot_delivery WHERE project=? AND recipient=?
+                              AND status IN ('sending','unknown') AND attempted>?""",
+                           (*self.scope, now.timestamp() - 900)).fetchone():
+            return
+        seen = dict(self.db.execute("SELECT source,gap FROM bot_outages WHERE project=? AND recipient=?", self.scope))
+        health = Scheduler(self.archive, clock=now.timestamp).health(self.project)
+        failed = [r for r in health if r["mode"] == "live" and r["warning"] and r["lag"] >= 1800
+                  and seen.get(r["source"]) != r["gap_since"]]
+        if not failed or not self.authorized(*self.scope):
+            return
+        names = ", ".join(escape(r["source"].removeprefix("feed:")) for r in failed[:12])
+        more = f" и ещё {len(failed)-12}" if len(failed) > 12 else ""
+        try:
+            response = self.transport("sendMessage", self._reply(
+                f"Радар не может прочитать источники уже полчаса или дольше – {names}{more}."))
+        except (Rejected, OSError):
+            return
+        self.note(response, at)
+        with self.db:
+            self.db.executemany("""INSERT OR REPLACE INTO bot_outages
+                SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM grants WHERE project=? AND source=?)""",
+                [(*self.scope, r["source"], r["gap_since"], self.project, r["source"]) for r in failed])
 
     def listen(self, at):
         """Channels write after the news has come. The card itself then tells why the story is loud, without a new message."""
@@ -228,13 +243,9 @@ class Reader(Bot):
         local = moment(stamp) if whole_day else moment(stamp).astimezone(self.zone())
         return f"{local.day} {MONTHS[local.month-1]}" + ("" if whole_day else f", {local:%H:%M}")
 
-    def _reply(self, text, buttons=None, *, urgent=False, rows=None):
-        reply = super()._reply("", buttons, urgent=urgent)
-        if buttons == MENU:
-            reply["reply_markup"]["inline_keyboard"] = reply["reply_markup"]["inline_keyboard"][:-1]
-        if rows is not None:
-            reply["reply_markup"] = dict(inline_keyboard=rows)
-        return dict(reply, text=text, parse_mode="HTML")
+    def _reply(self, text, *, urgent=False, rows=None):
+        return dict(chat_id=self.user_id, text=text, parse_mode="HTML", disable_notification=not urgent,
+                    link_preview_options={"is_disabled": True}, reply_markup=dict(inline_keyboard=rows or []))
 
     def active(self, key, at):
         return {m["action"] for m in self.feedback.list(*self.actor, at=at) if m["assessment_id"].startswith(key)}
@@ -254,9 +265,7 @@ class Reader(Bot):
         """What kind of news it is, before a word of it is read."""
         card, tool = job["card"], job["purpose"] == "tools"
         level = job.get("level") or ("urgent" if job["urgent"] else "news")
-        if job["profile"] == "ideas":
-            marks = ["💡 Идея поста"]
-        elif tool:
+        if tool:
             marks = ["🛠 Инструмент"] if level == "news" else [LEVELS[level], "Инструмент"]
         else:
             marks = [LEVELS[level]]
@@ -265,18 +274,13 @@ class Reader(Bot):
     def card(self, job):
         card, evidence = job["card"], job["change"]["evidence"]
         others = len({e["source_url"] for e in evidence}) - 1
-        idea, tool = job["profile"] == "ideas", job["purpose"] == "tools"
+        tool = job["purpose"] == "tools"
         lines = [f'{self.heading(job)}\n<b>{escape(card["title"])}</b>']
         if card.get("before") and not self.first(job) and (old := self.store.get(self.project, card["before"])):
             lines.append(f'Раньше приходило: «{escape(old["card"]["title"])}»')
-        if card.get("told") and self.db.execute("""
-                SELECT 1 FROM bot_cards JOIN bot_delivery d ON d.id=delivery WHERE assessment_id=? AND project=? AND recipient=?
-                AND status='sent'""", (card["told"][0], *self.scope)).fetchone():
-            # The reader has the facts already, the idea adds only its angle.
-            lines.append(f'К новости, которая уже приходила: «{escape(card["told"][1])}»')
-        elif card["what"]:
+        if card["what"]:
             lines.append(escape(card["what"]))
-        lines.append(f'<b>{"Ракурс" if idea else "Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
+        lines.append(f'<b>{"Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
         if card.get("try"):
             lines.append(f'<b>Как проверить:</b> {escape(card["try"])}')
         if card.get("buzz") and loud(voices := allowed(self.db, self.project, card["buzz"])):
@@ -287,17 +291,10 @@ class Reader(Bot):
             lines.append(f'<b>{"Для видео" if card["angle"]["for"] == "video" else "Для поста"}:</b> {escape(card["angle"]["text"])}')
         if card.get("doubt"):
             lines.append(f'<b>Не подтверждено:</b> {escape(card["doubt"])}')
-        if card.get("similar"):
-            lines.append("<b>Похожее заходило</b>\n" + "\n".join(map(self.example, card["similar"])))
         # The whole address: a link behind a word is lost when the text is copied.
         lines.append(f'{anchor(card["url"], card["url"])} · {self.happened(job)}'
                      + (f" · ещё публикаций: {others}" if others else ""))
         return "\n\n".join(lines)
-
-    def example(self, post):
-        title = post["title"] if len(post["title"]) <= 80 else post["title"][:80].rpartition(" ")[0] + "…"
-        views = f'{post["views"]:,}'.replace(",", " ")
-        return f'– {anchor(post["url"], title)} · {escape(post["channel"])}, {views} просмотров, {times(post["times"])} к обычному'
 
     def message(self, cards, *, urgent=False, at=None):
         self.require_access()
@@ -331,15 +328,6 @@ class Reader(Bot):
         if len(found) != 1:
             raise PermissionError
         return json.loads(found[0][0])
-
-    def jobs(self, at, days, *statuses):
-        start = utc((moment(at) - timedelta(days=days)).isoformat()).rstrip("Z")
-        marks = ",".join("?" * len(statuses))
-        return [json.loads(row[0]) for row in self.db.execute(f"""
-            SELECT snapshot FROM assessments WHERE project=? AND at>=? AND at<=? AND status IN ({marks})
-            ORDER BY at DESC,rowid""", (self.project, start, utc(at).rstrip("Z"), *statuses))]
-
-    # Commands
 
     def handle(self, update, *, at):
         callback = update.get("callback_query")
@@ -378,200 +366,22 @@ class Reader(Bot):
             pass
 
     def _route(self, command, callback, at):
-        action, _, args = command.strip().lstrip("/").partition(" ")
-        action = action.partition("@")[0]
-        if action in ("start", "menu", "help"):
-            return self._reply("<b>Radar</b> – новости, релизы и инструменты, отобранные для тебя.\n\n"
-                               "Новость приходит сама и сразу. Отметки под ней меняют следующий отбор, ставить их необязательно.\n"
-                               "Почему чего-то нет: <code>/archive слово</code>", MENU)
-        if action == "why":
-            return self.why(self.find(args, at), at)
-        if action == "open":
-            job = self.find(args, at)
-            return self.message([job], at=at) if job["status"] == "selected" else self.why(job, at)
-        if action == "archive":
-            return self.archived(args, at)
-        if action == "page" and args in self.pages:
-            words, offset = self.pages[args]
-            return self.archived(words, at, offset)
-        if action == "channels":
-            return self.channels(at)
-        if action in ("current", "tools", "ideas", "favorites"):
-            return self.listing(action, at)
-        if action == "quiet":
-            return self.adjust(args, at)
-        if action in ("schedule", "limit", "urgent"):
-            return self._reply("Подборок и потолка больше нет: каждая новость приходит сразу. Станет много – скажи, поправим отбор.")
-        if action == "marks":
-            return self.marked(at)
-        if action in ("settings", "sources", "pause", "resume", "learn", "ignore"):
-            if action == "resume":
-                self.pause(False)
-                return self._settings_message(at)
-            return super()._route(f"{action} {args}".strip(), callback, at)
-        raise ValueError
+        action, _, key = command.partition(" ")
+        if callback and action == "why":
+            try:
+                return self.why(self.find(key, at))
+            except (ValueError, PermissionError):
+                return self._reply("Эта новость больше недоступна.")
+        if action in ("/pause", "/resume"):
+            self.pause(action == "/pause")
+            return self._reply("Лента остановлена." if action == "/pause" else "Лента возобновлена.")
+        return self._reply("Новости приходят сюда автоматически.")
 
-    def adjust(self, args, at):
-        words = args.split()
-        try:
-            if len(words) != 2:
-                raise ValueError("Укажите начало и конец тишины, например /quiet 23:00 09:00")
-            self.configure(quiet=words)
-        except ValueError as wrong:
-            return self._reply(escape(str(wrong)))
-        return self._settings_message(at)
-
-    def marked(self, at):
-        """Decisions the models explained by a mark of the reader."""
-        jobs = [job for job in self.jobs(at, 14, "selected", "rejected", "pending") if job.get("swayed")]
-        total = len(self.feedback.list(*self.actor, at=at))
-        if not jobs:
-            return self._reply(f"Отметок: {total}. За две недели они ещё не изменили ни одного решения."
-                               if total else "Отметок пока нет. Они ставятся кнопками под новостью.")
-        came = [job for job in jobs if job["status"] == "selected"]
-        off = "" if self.feedback.learning(*self.actor, at=at) else "\nСейчас учёт отметок выключен."
-        lines = [f"<b>След отметок за две недели</b>\nОтметок: {total}, повлияли на новостей: {len(jobs)}, из них пришло: {len(came)}{off}"]
-        for job in [*came[:5], *[job for job in jobs if job["status"] != "selected"][:8]]:
-            state = {"selected": "Пришла", "pending": "Проверяется"}.get(job["status"], "Не прошла")
-            lines.append(f'{state}: {anchor(job["source_url"], job["change"]["summary"][:100])}\n{self.influence(job)}')
-        return self._reply("\n\n".join(lines))
-
-    def influence(self, job):
-        return f'Повлияла отметка «{escape(job["swayed"]["mark"])}»: {escape(job["swayed"]["title"][:120])}'
-
-    def listing(self, section, at):
-        if section == "favorites":
-            keys = [m["assessment_id"] for m in self.feedback.list(*self.actor, at=at) if m["action"] in ("like", "write", "save")]
-            jobs = [job for key in reversed(keys[-30:]) if (job := self.store.get(self.project, key))]
-            title = "Избранное"
-        else:
-            jobs = [job for job in self.jobs(at, 1 if section == "current" else 14, "selected")
-                    if (job["profile"] == "ideas") == (section == "ideas")]
-            title = "Инфоповоды за две недели" if section == "ideas" else "Пришло за сутки"
-            if section == "tools":
-                jobs, title = [job for job in jobs if job["purpose"] == "tools"], "Инструменты за две недели"
-        jobs = [job for job in jobs if "card" in job]
-        total, jobs = len(jobs), jobs[:20]
-        if not jobs:
-            return self._reply(f"{title}: пока пусто.")
-        lines = [f"<b>{title}: {total}</b>" + (f"\nПоследние {len(jobs)}" if total > len(jobs) else "")]
-        lines += [f'{n}. {anchor(job["card"]["url"], job["card"]["title"])} · {self.happened(job)}'
-                  for n, job in enumerate(jobs, 1)]
-        return self._reply("\n\n".join(lines), {str(n): "open " + job["assessment_id"][:32]
-                                                for n, job in enumerate(jobs, 1)})
-
-    def channels(self, at):
-        pulse = Pulse(self)
-        posts = pulse.response(at)
-        if not posts:
-            return self._reply("Каналы читаются, но сравнивать пока нечего: нужно хотя бы пять постов канала старше полутора суток.")
-        groups = pulse.topics(posts)
-        since = min(post["published_at"] for post in posts)
-        lines = [f'<b>Что заходит в каналах</b>\nПостов: {len(posts)}, каналов: {len({p["source"] for p in posts})}, '
-                 f'с {self.when(since, True)}. Без рекламы, пост старше полутора суток.',
-                 "×1,0 – обычный отклик своего канала: среднее по просмотрам и реакциям."]
-        for title, chosen in (("Темы", [t for t in groups if solid(t)]), ("Мало данных", [t for t in groups if not solid(t)])):
-            if chosen:
-                lines.append(f"<b>{title}</b>\n" + "\n".join(
-                    f'{times(t["times"])} {t["topic"]} – постов {t["posts"]}, каналов {t["channels"]}' for t in chosen))
-        best, seen = [], set()
-        for post in posts:
-            # One lucky channel must not fill the list.
-            if post["source"] not in seen and post["topic"] != "личное и анонсы":
-                seen.add(post["source"])
-                best.append(post)
-        lines.append("<b>Зашло сильнее всего</b>\n" + "\n".join(map(self.example, best[:8])))
-        return self._reply("\n\n".join(lines))
-
-    def archived(self, words, at, offset=0):
-        wanted = words.casefold().split()
-        jobs = []
-        for job in self.jobs(at, 14 if wanted else 1, "rejected", "pending", *(["selected", "carried"] if wanted else [])):
-            text = " ".join([job["change"]["summary"], job.get("item", {}).get("title", ""), job["source"]]).casefold()
-            if all(word in text for word in wanted) and (wanted or job["stage"] != "repeat"):
-                jobs.append(job)
-        jobs.sort(key=lambda job: -(job["score"] or 0))
-        if not jobs:
-            return self._reply("За две недели такой новости в источниках не было." if wanted else "За сутки отказов нет.")
-        head = f"<b>{'Нашлось' if wanted else 'Не вошло за сутки'}: {len(jobs)}</b>"
-        lines, buttons = [head], {}
-        for n, job in enumerate(jobs[offset:offset+PAGE], offset+1):
-            grade = "без оценки" if job["score"] is None else f'{job["score"]:g} из 10'
-            state = {"selected": "пришла. ", "carried": "прислал прежний бот. ", "pending": "проверяется. "}.get(job["status"], "")
-            lines.append(f'{n}. {anchor(job["source_url"], job["change"]["summary"][:120])}\n'
-                         f'{grade}: {state}{escape(job["reason"] or "")}')
-            buttons[str(n)] = "why " + job["assessment_id"][:32]
-        for label, page in (("Назад", offset-PAGE), ("Дальше", offset+PAGE)):
-            if 0 <= page < len(jobs):
-                if len(self.pages) >= 128:
-                    self.pages.pop(next(iter(self.pages)))
-                token = f"{self.db.execute('SELECT hex(randomblob(8))').fetchone()[0]}"
-                self.pages[token] = words, page
-                buttons[label] = "page " + token
-        if not wanted:
-            lines.append("Найти новость: <code>/archive слово</code>")
-        return self._reply("\n\n".join(lines), buttons)
-
-    def why(self, job, at):
-        lines = [f'<b>{escape(job["change"]["summary"])}</b>']
-        grade = "без оценки" if job["score"] is None else f'{job["score"]:g} из 10'
-        if job["status"] == "selected":
-            lines.append(f'Пришла, оценка {grade}. {escape(job["reason"])}')
-        elif job["status"] == "carried":
-            lines.append(f'Прислал прежний бот {self.when(job["at"])}, его оценка {grade}. {escape(job["reason"])}')
-        elif job["status"] == "pending":
-            lines.append(f'Редактор ещё проверяет её, оценка {grade}. {escape(job["reason"])}')
-        else:
-            stage = {"triage": "Не прошла первый разбор", "repeat": "Повтор", "choice": "Редактор её не взял",
-                     "room": "Подошла по теме, но лента началась позже", "expired": "Модели не ответили вовремя"}.get(job["stage"], "Не вошла")
-            lines.append(f'{stage}, оценка {grade}. {escape(job["reason"])}')
-        if job.get("swayed"):
-            lines.append(self.influence(job))
+    def why(self, job):
+        lines = [f'<b>{escape(job["change"]["summary"])}</b>',
+                 f'Оценка {job["score"]} из 10. {escape(job["reason"])}']
         evidence = sorted(job["change"]["evidence"], key=lambda e: moment(e["published_at"]))
         seen = [f'{self.when(e["published_at"], e.get("whole_day"))} · {anchor(e["source_url"], e["title"][:90])}' for e in evidence[:8]]
         lines.append(f"<b>Публикации: {len(evidence)}</b>\n" + "\n".join(seen))
         lines.append(f'Radar увидел: {self.when(job.get("noticed_at") or job["change"]["first_seen_at"])}')
-        buttons = {"Показать, что прислано": "open " + job["merged_into"][:32]} if job.get("merged_into") else None
-        return self._reply("\n\n".join(lines), buttons)
-
-    def _settings_message(self, at):
-        state, money = self.status(at=at), self.models.today()
-        spent = f'Модели сегодня: {rubles(money["spent"])}' + (f' из {rubles(money["limit"])}' if money["limit"] else "")
-        parts = [f'{STAGES.get(name, name)} {rubles(cost)}' for name, cost in money["stages"].items()]
-        if money["limit"] and money["left"] < money["limit"] * .05:
-            parts.append("лимит почти исчерпан: сбор идёт, новости подождут полуночи")
-        day = self.delays(at)
-        lines = [f'<b>{"Пауза" if state["paused"] else "Новости приходят сразу"}</b>',
-                 f'За сутки пришло: {day["sent"]}' + (f'. От находки до чата обычно {minutes(day["median"])}, дольше всего {minutes(day["worst"])}'
-                                                     if day["sent"] else ""),
-                 "Со звуком срочное и важное" + (f', с {state["quiet"][0]} до {state["quiet"][1]} всё без звука' if len(set(state["quiet"])) > 1 else ""),
-                 spent + (f' ({", ".join(parts)})' if parts else "")]
-        if state["review"]:
-            lines.append(f'Не подтверждена отправка: {len(state["review"])}. Проверю сам')
-        lines.append("Изменить тишину: <code>/quiet 23:00 09:00</code>")
-        learning = self.feedback.learning(*self.actor, at=at)
-        return self._reply("\n".join(lines), {
-            "След отметок": "marks", **({"Возобновить": "resume"} if state["paused"] else {"Пауза": "pause"}),
-            **({"Не учитывать отметки": "ignore"} if learning else {"Учитывать отметки": "learn"})})
-
-    def _sources(self, at, offset):
-        health = Scheduler(self.archive, clock=lambda: moment(at).timestamp()).health(self.project)
-        broken = [r for r in health if r["status"] not in ("success", "empty")]
-        began = self.db.execute("SELECT min(observed_at) FROM batches").fetchone()[0]
-        days = min(7, (moment(at) - moment(began)).days) if began else 0
-        week = (moment(at) - timedelta(days=7)).isoformat()[:19]
-        fresh = {row[0] for row in self.db.execute("SELECT DISTINCT source FROM publications WHERE first_seen_at>=?", (week,))}
-        silent = [r for r in health if r not in broken and r["source"] not in fresh]
-        name = lambda r: escape(r["source"].partition(":")[2])
-        lines = [f"<b>Источники: {len(health)}</b>", f"Отвечают: {len(health) - len(broken)}"]
-        if broken:
-            lines.append("<b>Сейчас не читаются</b>")
-            for row in broken:
-                code = row["limitation"] or ""
-                why = f"ошибка HTTP {code[5:]}" if code.startswith("http_") else STATES.get(row["status"], row["status"])
-                since = f', последний раз {self.when(row["last_end"])}' if row["last_end"] else ""
-                lines.append(f"{name(row)} – {why}{since}")
-        if silent and days:
-            lines.append(f"<b>Отвечают, но нового нет (наблюдаем дней: {days})</b>\n" + ", ".join(name(r) for r in silent))
-        text = "\n".join(lines)
-        return self._reply(text if len(text) < 4000 else text[:3900].rpartition("\n")[0] + "\n…")
+        return self._reply("\n\n".join(lines))

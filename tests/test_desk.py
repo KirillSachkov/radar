@@ -13,6 +13,7 @@ from radar.delivery import Later, Rejected
 from radar.desk import Desk
 from radar.models import Models, Route
 from radar.reader import Reader
+from radar.lookup import search
 from radar.telegram import METHODS
 
 USER, PROJECT, URL = 123456, "news", "https://models.example/v1"
@@ -176,15 +177,15 @@ class StreamTests(Stand):
         self.tick(at("08:12"))
         self.assertEqual(len(self.wire.cards()), 1)
         self.assertEqual(self.model.stages().count("card"), 1)
-        self.assertIn("Уже приходило: «Вышел Atlas 2»", self.command("/archive says vendor", at("08:15"))["text"])
-        self.assertIn("От находки до чата обычно 1 мин", self.command("/settings", at("08:16"))["text"])
+        self.assertIn("Уже приходило: «Вышел Atlas 2»", search(self.archive.db, PROJECT, USER, "says vendor", decisions=True)[0]["reason"])
+        self.assertEqual(self.bot.delays(at("08:16"))["median"], 60)
 
     def test_every_story_comes_at_any_hour_and_loud_news_rings_by_day(self):
         self.feed("feed:a", at("10:00"), *[f"Beam номер {'я' * n}" for n in range(1, 31)])
         for minute in range(1, 6):
             self.tick(at(f"10:0{minute}"))
         self.assertEqual(len(self.wire.cards()), 30)
-        self.assertIn("пришло: 30", self.command("/settings", at("10:10"))["text"])
+        self.assertEqual(self.bot.delays(at("10:10"))["sent"], 30)
         self.model.story = dict(level="urgent")
         for clock, silent in (("12:00", False), ("23:30", True), ("03:00", True)):
             day = 30 if clock == "03:00" else 29
@@ -218,7 +219,7 @@ class StreamTests(Stand):
             self.feed("feed:b", at(f"{hour}:00"), f"Atlas, рассказ {'я' * hour}")
             self.tick(at(f"{hour}:02"))
             self.assertEqual(len(self.wire.cards()), 1)
-            self.assertIn(reason, self.command("/archive рассказ " + "я" * hour, at(f"{hour}:03"))["text"])
+            self.assertIn(reason, search(self.archive.db, PROJECT, USER, "рассказ " + "я" * hour, decisions=True)[0]["reason"])
         self.model.page = dict(event="2026-12-28")
         self.feed("feed:b", at("11:00"), "Atlas, свежий рассказ")
         self.tick(at("11:02"))
@@ -243,8 +244,7 @@ class StreamTests(Stand):
         self.feed("feed:a", at("14:30"), "Beam перед запуском")
         self.tick(at("15:00"))
         self.assertEqual(len(self.wire.cards()), 2)
-        self.assertIn("лента началась позже", self.command(
-            self.command("/archive утром", at("15:01"))["reply_markup"]["inline_keyboard"][0][0]["callback_data"], at("15:01"), callback="1")["text"])
+        self.assertEqual(search(self.archive.db, PROJECT, USER, "утром", decisions=True)[0]["stage"], "room")
         # A source added later does not bring its history either.
         self.archive.grant(PROJECT, "feed:new")
         self.models.allow(PROJECT, "feed:new", providers=[URL])
@@ -322,7 +322,7 @@ class StreamTests(Stand):
         self.feed("feed:b", at("10:00"), "Вышел Atlas 2")
         self.models.budgets(10**12, {PROJECT: 10**12}, daily=1)
         self.assertEqual(self.tick(at("10:02"))["stopped"], "budget")
-        self.assertIn("лимит почти исчерпан", self.command("/settings", at("10:03"))["text"])
+        self.assertEqual(self.models.today()["limit"], 1)
         self.tick(at("00:20", 30))
         self.models.budgets(10**12, {PROJECT: 10**12}, daily=10_000_000)
         self.tick(at("01:00", 30))
@@ -515,7 +515,7 @@ class StreamTests(Stand):
         self.wire.lost = ["never", "answer"]
         self.tick(at("08:02"))
         with self.assertRaises(OSError):
-            self.command("/current", at("08:02"))
+            self.wire("sendMessage", self.bot._reply("Вышел Atlas 2"))
         self.assertIn("Atlas", self.wire.chat[1]["text"])
         for minute in range(3, 9):
             self.tick(at(f"08:{minute:02}"))
@@ -683,11 +683,14 @@ class StreamTests(Stand):
     def test_a_refusal_is_explained(self):
         self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Рецепт пирога")
         self.tick(at("08:02"))
-        self.assertIn("2 из 10: не его тема", self.command("/archive", at("10:05"))["text"])
-        found = self.command("/archive пирога", at("10:05"))
-        key = found["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
-        self.assertIn("Не прошла первый разбор", self.command(key, at("10:06"), callback="1")["text"])
-        self.assertIn("в источниках не было", self.command("/archive жираф", at("10:07"))["text"])
+        self.assertFalse(search(self.archive.db, PROJECT, USER, "пирога"))
+        job, = search(self.archive.db, PROJECT, USER, "ПИРОГА", decisions=True)
+        self.assertEqual((job["stage"], job["score"], job["reason"]), ("triage", 2, "не его тема"))
+        card, = search(self.archive.db, PROJECT, USER, "atlas", message=1)
+        self.assertEqual(card["links"][0], "https://a.example/13")
+        self.assertFalse(search(self.archive.db, PROJECT, USER + 1))
+        self.archive.revoke(PROJECT, "feed:a")
+        self.assertFalse(search(self.archive.db, PROJECT, USER, decisions=True))
 
     def test_link_comes_only_from_the_pages(self):
         page = "https://a.example/13"
