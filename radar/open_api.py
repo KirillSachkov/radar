@@ -10,7 +10,7 @@ import json
 import re
 from urllib.parse import quote, urlencode, urlsplit
 
-from .archive import utc
+from .archive import encode, utc
 from .source_transport import Transport
 
 HF = "https://huggingface.co"
@@ -132,8 +132,8 @@ def collect(entry, *, source, run, start, end, fixtures=None):
         if moment(start) <= moment(found["published_at"]) <= moment(end):
             packet["items"].append(found)
     if len(urls) > 1:
-        # A project may appear in both searches or graduate to the general list later.
-        packet["items"] = list({row["external_id"]: row for row in packet["items"]}.values())
+        # Keep different versions of the same project for the archive.
+        packet["items"] = list({encode(row): row for row in packet["items"]}.values())
     if not complete:
         packet.update(status="partial_failure" if packet["items"] else "failure", **transport.diagnostic)
     if broken:

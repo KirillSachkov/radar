@@ -96,6 +96,15 @@ class Day(unittest.TestCase):
         self.assertCountEqual([row["external_id"] for row in packet["items"]],
                               ["demo/news", "demo/both", "demo/sprites", "demo/board"])
 
+        changed = dict(json={"items": [repo("Both", description="Added GLB export")]})
+        packet = day.read(entry, run="v", start="2026-12-28T10:00:00Z", end=AT, fixtures=[general, changed])
+        with Archive(":memory:") as archive:
+            archive.grant("news", packet["source"])
+            archive.ingest(packet)
+            versions = [r for r in archive.observations("news") if r["external_id"] == "demo/both"]
+            self.assertEqual([r["text"] for r in versions], ["", "Added GLB export"])
+            self.assertEqual(len({r["publication_id"] for r in versions}), 1)
+
         busy = dict(status_code=429, headers={"Retry-After": "120"})
         partial = day.read(entry, run="p", start="2026-12-28T10:00:00Z", end=AT, fixtures=[general, busy])
         self.assertEqual([row["external_id"] for row in partial["items"]], ["demo/news", "demo/both"])
