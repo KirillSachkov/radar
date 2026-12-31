@@ -5,7 +5,7 @@ Use `pipeline` for the order of work.
 | Question | Here |
 | --- | --- |
 | Stage | In use since 29.12.2026: the owner's only news bot, with marks and a memory of sent stories that cannot be collected again. One reader and a way back that takes minutes, so delivery stays without a PR and CI |
-| Merge | **Show by default.** After required review and checks, «сделай» or «реализуй» ends with a working demonstration, evidence and [`waiting`](issue-tracker.md#radar-workflow) before merging. «Сделай и влей» or «вливай» authorizes merging the agreed change after the same checks and review without asking again. |
+| Merge | **Show by default.** After required review and checks, «делай», «сделай» or «реализуй» ends with a working demonstration, evidence and [`waiting`](issue-tracker.md#radar-workflow) before merging. «Сделай и влей» or «вливай» authorizes merging the agreed change after the same checks and review without asking again. |
 | Goal and principles | [compass.md](compass.md) |
 | After the merge | Pushing updates the shared `main`. Updating the primary checkout makes its instructions available to new sessions. Neither step deploys the bot. Manual installation or [release](#release) requires explicit «выпусти» or «задеплой» for the agreed changes to `radar/`, `config/` or `deploy/`. |
 | Delivery | Main: a task branch, fresh `origin/main` brought in, then `git push origin HEAD:main`. No PR |

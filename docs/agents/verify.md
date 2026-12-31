@@ -19,7 +19,7 @@ From the checkout on the requested commit, run `git rev-parse HEAD` and compare 
 | Archive | In a clean checkout run `python3 -m radar demo` twice, then `python3 -m radar report`. Each result has two reports, four observations and three publication IDs. The second report has one accepted and one unchanged item. Use the same new `--db` path on each command if the default demo archive exists |
 | Isolation and grouping | Against that file, `python3 -m radar report --project unknown` returns two empty lists. `python3 -m radar groups` shows all four observation IDs in one group. Remove only the test database you created. Commands exit on their own |
 | A refusal | In a disposable export of the same revision, remove the pipeline entry from the lock file and run the same check. Expect a nonzero exit and a skill inventory error. Discard the export |
-| Pipeline setup | Inspect the route from AGENTS.md to project settings. After the merge run `skl status radar --check` with the project checkout on main |
+| Pipeline setup | From AGENTS.md follow the task and delivery links. In a fresh session use a fictional change without writing to the tracker. Trace «создай задачу» and «сделай спеку» to one Issue, then «делай» through [automatic planning](../../.agents/skills/pipeline/spec.md) to Show and `waiting`. Try one change and two independent results. Check that a correction resumes the same work. Compare «вливай» and «влей без выпуска» against [project settings](project-settings.md). After the merge run `skl status radar --check` with the project checkout on main |
 | Planning only | Trace «обсудим архитектуру» to domain documents and the approved specification. There must be no build, ingest or release |
 
 ## Cannot be shown here

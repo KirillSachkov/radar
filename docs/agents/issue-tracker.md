@@ -23,7 +23,8 @@ Other labels, like `bug`, say what kind of task it is and stay beside these.
 
 ## Radar workflow
 
-- «Создай задачу» records one Issue with the goal, scope and «Что должно работать» – one observable or repeatable result per line. «Спека» expands the same Issue. Check existing Issues and comments first. Stop after recording unless implementation is assigned.
+- Use [define-task](../../.agents/skills/define-task/SKILL.md) for «создай задачу» and «сделай спеку». In «Что должно работать» put one observable or repeatable result per line.
+- Keep the spec, stages, dependencies and evidence on the same Issue. Only independently managed results qualify for sub-issues under rule 5.
 - An assignment to build authorizes filing the Issue if missing. Review and verify each result under «Что должно работать». Apply the [delivery settings](project-settings.md). For Show, keep the checked branch, set `waiting` and comment with the revision, evidence, how to try it and the decision needed to merge. On approval resume that Issue at `in-progress`.
 - Change only the state label, preserving topic labels. After delivery, comment with the actual merge and release status, including any deferred deployment, and close by hand. A new request after delivery gets a new Issue.
 
