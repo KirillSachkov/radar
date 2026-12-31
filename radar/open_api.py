@@ -79,7 +79,7 @@ def space(row):
 def repository(row):
     name, about = row["full_name"], row.get("description") or ""
     return item(name.lower(), f"{name}: {about}" if about else name, row["html_url"], row["created_at"],
-                text=about, kind="github")
+                text=about, kind="github", repository_created=True)
 
 
 KINDS = {

@@ -87,6 +87,7 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 
 – doubt: если главное утверждение держится только на пересказе, а в материалах нет ни заявления участника, ни документа, ни первоисточника, – что именно не подтверждено и кто это утверждает, одним предложением до 200 знаков. Канал или издание пишет «компания подтвердила», но самого заявления в материалах нет, – это тоже пересказ. Издание само говорило с участником, цитирует его заявление или само провело проверку, автор рассказывает о своём опыте или исследовании – null.
 – event: дата нового факта по Москве (ГГГГ-ММ-ДД). В продолжении датируй только изменение. Дата пересказа, наблюдения, обновления страницы или упоминания не доказывает свежесть. Для сообщения автора о запуске можно взять дату оригинала. Если данных нет, null.
+– Для находки с рабочим примером в новом оригинальном репозитории можно указать в event дату его создания по GitHub API. В basis назови источник даты. Не выдавай её за дату релиза. Перенос, копия или переупаковка старого проекта сами по себе не повод.
 – earlier: из списка «Проверка давности» (архив и открытые издания) укажи номер самого раннего сообщения, которое уже сообщает именно этот факт как свершившийся, иначе 0. Другая версия, обещание, другой сбой и само упоминание продукта не считаются. Проверяй и когда история раньше не приходила. Список только для сверки давности, не бери из него подробности для текста.
 – Для инструмента, известного давно, нужен свежий повод (например, всплеск интереса или новый способ применения). Укажи его дату в event и объясни повод в finding. Заголовок – находка, не объявляй старый релиз новым. При отсутствии такого повода finding – null и event – дата релиза.
 – basis: что произошло и откуда ясна дата, до 120 знаков. Если известно только время пересказа, event и basis – null.
@@ -392,7 +393,8 @@ class Desk:
                 version_id=row["version"], mode="live", urgent=False, tags=[], calls=[], change=change,
                 item=dict(title=title or text[:150], text=text, **(
                     dict(post=True, channel=about.get("channel") or row["source"].partition(":")[2], number=row["external_id"], links=[u for u in content.get("links") or [] if address(u)][:5]) if about.get("post") else
-                    dict(prices=True) if "prices" in about else {}))))
+                    dict(prices=True) if "prices" in about else
+                    dict(repository_created=True) if about.get("repository_created") else {}))))
         return found
 
     def repriced(self, row, content, about):
@@ -670,7 +672,8 @@ class Desk:
                                     if urlsplit(link).hostname not in own))[:40]
         for job, page in pages:
             published = freshness.day(job["change"]["evidence"][0]["published_at"])
-            texts.append(f'Дата публикации в ленте {published}\n[{job["source"].partition(":")[2]}] {page["url"]}\n{job["item"]["title"]}\n'
+            date_label = "Дата создания репозитория по GitHub API" if job["item"].get("repository_created") else "Дата публикации в ленте"
+            texts.append(f'{date_label} {published}\n[{job["source"].partition(":")[2]}] {page["url"]}\n{job["item"]["title"]}\n'
                          + page["text"])
         prompt = (f'{"Инструмент" if story.get("kind") == "tools" else "Событие"}: {story["title"]}\nПочему выбрано: {story["why"]}'
                   + (f'\nПродолжение истории, новый факт: {story["fresh"]}' if story.get("fresh") else "")

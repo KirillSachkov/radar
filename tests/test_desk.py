@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from radar import Archive, article, service
+from radar import Archive, article, day, service
 from radar.delivery import Later, Rejected
 from radar.desk import Desk
 from radar.models import Models, Route
@@ -160,6 +160,29 @@ class Stand(unittest.TestCase):
 
 
 class StreamTests(Stand):
+    def test_only_a_repository_search_dates_creation_not_a_link_or_release(self):
+        for kind in ("github_rising", "hn_show"):
+            source = "bot:" + kind
+            self.archive.grant(PROJECT, source)
+            self.models.allow(PROJECT, source, providers=[URL])
+            url = "https://github.com/demo/Beam-" + kind
+            stamp = "2026-12-28T22:30:00Z"  # already the 29th in Moscow
+            data = (dict(items=[dict(full_name="demo/Beam-game", html_url=url, created_at=stamp)])
+                    if kind == "github_rising" else
+                    dict(hits=[dict(objectID="1", title="Show HN: Beam", url=url, created_at=stamp)]))
+            packet = day.read(dict(name=kind, type=kind), run="r", start=at("01:00"), end=at("01:35"),
+                              fixtures=[dict(json=data)])
+            self.archive.ingest(packet)
+        self.now = at("01:37")
+        self.desk.step(self.now)
+        prompts = [text for stage, _, text in self.model.prompts if stage == "card"]
+        self.assertEqual(len(prompts), 2)
+        repo = next(t for t in prompts if "Beam-github_rising" in t)
+        self.assertIn("Дата создания репозитория по GitHub API 2026-12-29", repo)
+        hn = next(t for t in prompts if "Beam-hn_show" in t)
+        self.assertNotIn("Дата создания репозитория", hn)
+        self.assertIn("Дата публикации в ленте 2026-12-29", hn)
+
     def test_both_readings_see_the_repository_behind_a_short_title(self):
         self.feed("feed:a", at("08:00"))
         repo = "https://github.com/demo/tiles"
