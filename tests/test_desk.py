@@ -160,6 +160,21 @@ class Stand(unittest.TestCase):
 
 
 class StreamTests(Stand):
+    def test_a_new_repository_does_not_date_the_news_it_documents(self):
+        source = "bot:github_rising"
+        self.archive.grant(PROJECT, source)
+        self.models.allow(PROJECT, source, providers=[URL])
+        packet = day.read(dict(name="github_rising", type="github_rising"), run="r",
+                          start=at("08:00"), end=at("08:10"), fixtures=[dict(json=dict(items=[
+                              dict(full_name="dev/Atlas-evidence", html_url="https://github.com/dev/Atlas-evidence",
+                                   created_at=at("08:03"))]))])
+        self.archive.ingest(packet)
+        self.now = at("08:12")
+        self.desk.step(self.now)
+        [(system, prompt)] = [(s, p) for stage, s, p in self.model.prompts if stage == "card"]
+        self.assertNotIn("GitHub API", system + prompt)
+        self.assertIn("Дата публикации в ленте 2026-12-29", prompt)
+
     def test_only_a_repository_search_dates_creation_not_a_link_or_release(self):
         for kind in ("github_rising", "hn_show"):
             source = "bot:" + kind

@@ -87,7 +87,6 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 
 – doubt: если главное утверждение держится только на пересказе, а в материалах нет ни заявления участника, ни документа, ни первоисточника, – что именно не подтверждено и кто это утверждает, одним предложением до 200 знаков. Канал или издание пишет «компания подтвердила», но самого заявления в материалах нет, – это тоже пересказ. Издание само говорило с участником, цитирует его заявление или само провело проверку, автор рассказывает о своём опыте или исследовании – null.
 – event: дата нового факта по Москве (ГГГГ-ММ-ДД). В продолжении датируй только изменение. Дата пересказа, наблюдения, обновления страницы или упоминания не доказывает свежесть. Для сообщения автора о запуске можно взять дату оригинала. Если данных нет, null.
-– Для находки с рабочим примером в новом оригинальном репозитории можно указать в event дату его создания по GitHub API. В basis назови источник даты. Не выдавай её за дату релиза. Перенос, копия или переупаковка старого проекта сами по себе не повод.
 – earlier: из списка «Проверка давности» (архив и открытые издания) укажи номер самого раннего сообщения, которое уже сообщает именно этот факт как свершившийся, иначе 0. Другая версия, обещание, другой сбой и само упоминание продукта не считаются. Проверяй и когда история раньше не приходила. Список только для сверки давности, не бери из него подробности для текста.
 – Для инструмента, известного давно, нужен свежий повод (например, всплеск интереса или новый способ применения). Укажи его дату в event и объясни повод в finding. Заголовок – находка, не объявляй старый релиз новым. При отсутствии такого повода finding – null и event – дата релиза.
 – basis: что произошло и откуда ясна дата, до 120 знаков. Если известно только время пересказа, event и basis – null.
@@ -99,6 +98,9 @@ CARD = """Ты пишешь одну карточку личной ленты. �
 Бери только факты из материалов. Спорное утверждение приписывай тому, кто его сделал. Чего нет в материалах, того не пиши. Если это продолжение известной истории, title и what начинай с нового факта. Обращайся к читателю на «ты». Простой русский язык, тире «–», кавычки «ёлочки».
 Ответ – JSON {"event":null,"earlier":0,"basis":null,"finding":null,"known":null,"fresh":null,"title":"","what":"","why":"","try":"","links":[номера],"doubt":null,"stir":null,"angle":{"for":"post"|"video","text":""} или null}""" + TASTE
 
+
+REPOSITORY = """
+– Для находки с рабочим примером в новом оригинальном репозитории можно указать в event дату его создания по GitHub API. В basis назови источник даты. Не выдавай её за дату релиза. Перенос, копия или переупаковка старого проекта сами по себе не повод."""
 
 ARTICLE = """
 Для этой карточки действует формат «Главное из статьи». В title назови автора или организацию и тему, явно укажи, если это прогноз. event – дата публикации, а не срок прогноза. Вместо what верни points – список из 4–7 разных неожиданных тезисов одного текста по убыванию интереса.
@@ -281,7 +283,7 @@ class Desk:
         self.own = set(own)         # sources where the reader publishes himself
         self.listened = None        # when the channels were last asked about what stayed out
         self.db.executescript(Path(__file__).with_name("desk.sql").read_text())
-        self.revision = digest([TRIAGE, CHOICE, CARD, ARTICLE, interests])
+        self.revision = digest([TRIAGE, CHOICE, CARD, ARTICLE, REPOSITORY, interests])
         self.idle_until, self.failures = None, 0
         self.garbled = 0            # useless answers of the first reading in a row
         self.aside = {}             # headlines it stumbles over: failures, and whether to try again
@@ -670,9 +672,14 @@ class Desk:
         own = {urlsplit(link).hostname for link in links}
         links += list(dict.fromkeys(link for _, page in pages for link in page["links"]
                                     if urlsplit(link).hostname not in own))[:40]
+        new_tool = story.get("kind") == "tools" and not story.get("before")
+        has_creation_date = False
         for job, page in pages:
             published = freshness.day(job["change"]["evidence"][0]["published_at"])
-            date_label = "Дата создания репозитория по GitHub API" if job["item"].get("repository_created") else "Дата публикации в ленте"
+            date_label = "Дата публикации в ленте"
+            if new_tool and job["item"].get("repository_created"):
+                date_label = "Дата создания репозитория по GitHub API"
+                has_creation_date = True
             texts.append(f'{date_label} {published}\n[{job["source"].partition(":")[2]}] {page["url"]}\n{job["item"]["title"]}\n'
                          + page["text"])
         prompt = (f'{"Инструмент" if story.get("kind") == "tools" else "Событие"}: {story["title"]}\nПочему выбрано: {story["why"]}'
@@ -685,7 +692,7 @@ class Desk:
             if is_article and not any(page["text"].strip() for _, page in pages):
                 return dict(drop="insufficient")
             valid = (lambda a: isinstance(a.get("points"), list)) if is_article else written
-            system = CARD + ARTICLE if is_article else CARD
+            system = CARD + (ARTICLE if is_article else REPOSITORY if has_creation_date else "")
             reports = [] if is_article else freshness.archive_reports(self, members, at)
             original = ""
             if not is_article and not story.get("before"):
