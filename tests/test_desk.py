@@ -160,6 +160,26 @@ class Stand(unittest.TestCase):
 
 
 class StreamTests(Stand):
+    def test_both_readings_see_the_repository_behind_a_short_title(self):
+        self.feed("feed:a", at("08:00"))
+        repo = "https://github.com/demo/tiles"
+        self.archive.ingest(dict(schema=1, mode="live", source="feed:a", run="post", adapter_revision="t:1",
+                                 observed_at=at("08:01"), items=[
+            dict(external_id="p", title="Beam рисует тайлы", source_url="https://t.me/example/1",
+                 published_at=at("08:01"), metadata=dict(post=True),
+                 links=["https://github.com.example/fake/repo", repo + "?ref=private", repo + "#demo"]),
+            dict(external_id="h", title="Show HN: Beam animates icons", source_url="https://github.com/demo/icons",
+                 published_at=at("08:01"))]))
+        self.now = at("08:03")
+        self.desk.step(self.now)
+        prompts = {stage: text for stage, _, text in self.model.prompts}
+        for stage in ("triage", "choice"):
+            self.assertEqual(prompts[stage].count("github.com/demo/tiles"), 1)
+            self.assertIn("github.com/demo/icons", prompts[stage])
+            self.assertNotIn("private", prompts[stage])
+            self.assertNotIn("fake/repo", prompts[stage])
+
+
     def test_unknown_waits_once_across_restart_without_holding_the_next_story(self):
         self.model.page = dict(event=None)
         self.feed("feed:a", at("08:00"), "Atlas запуск")

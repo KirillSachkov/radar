@@ -34,6 +34,8 @@ def address(entry, at):
         return f"{HF}/api/models?sort=trendingScore&direction=-1&limit={limit}"
     since = (datetime.fromisoformat(at.replace("Z", "+00:00")) - timedelta(days=entry.get("days", 7))).date()
     search = f"created:>{since} stars:>={entry.get('min_stars', 150)}"
+    if entry.get("query"):
+        search += " " + entry["query"]
     return (f"https://api.github.com/search/repositories?q={quote(search)}"
             f"&sort=stars&order=desc&per_page={limit}")
 
@@ -94,19 +96,30 @@ def collect(entry, *, source, run, start, end, fixtures=None):
                   next_cursor=end, adapter_revision="radar:open-api:1", items=[],
                   access="network" if fixtures is None else "fixture")
     transport = Transport(dict(kind="open_api", settings={}, allow_hosts=[host]), fixtures, source, start, None, "live")
-    parts = urlsplit(url)
-    reply = transport(dict(url=url, path=f"{parts.path}?{parts.query}", method="GET", body="",
-                           headers={"user-agent": "Radar/1", "accept": "application/json"}))
-    if reply.get("status_code") != 200:
-        return dict(packet, status="failure", **transport.diagnostic)
+    urls = [url]
+    if entry["type"] == "github_rising" and entry.get("tools"):
+        tools = entry["tools"]
+        urls.append(address(dict(entry, min_stars=tools["min_stars"], query=tools["query"]), end))
+        packet["adapter_revision"] = "radar:open-api:2"
     field, parse = KINDS[entry["type"]]
-    try:
-        rows = json.loads(b64decode(reply["body"]))
-        rows = rows[field] if field else rows
-        if not isinstance(rows, list):
-            raise TypeError
-    except (ValueError, KeyError, TypeError):
-        return dict(packet, status="failure")
+    rows = []
+    complete = False
+    for url in urls:
+        parts = urlsplit(url)
+        reply = transport(dict(url=url, path=f"{parts.path}?{parts.query}", method="GET", body="",
+                               headers={"user-agent": "Radar/1", "accept": "application/json"}))
+        if reply.get("status_code") != 200:
+            break
+        try:
+            data = json.loads(b64decode(reply["body"]))
+            page = data[field] if field else data
+            if not isinstance(page, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            break
+        rows.extend(page)
+    else:
+        complete = True
     broken = 0
     for row in rows:
         try:
@@ -118,6 +131,11 @@ def collect(entry, *, source, run, start, end, fixtures=None):
             continue
         if moment(start) <= moment(found["published_at"]) <= moment(end):
             packet["items"].append(found)
+    if len(urls) > 1:
+        # A project may appear in both searches or graduate to the general list later.
+        packet["items"] = list({row["external_id"]: row for row in packet["items"]}.values())
+    if not complete:
+        packet.update(status="partial_failure" if packet["items"] else "failure", **transport.diagnostic)
     if broken:
         packet["reasons"] = {"invalid_entry": broken}
     return packet

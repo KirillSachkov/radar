@@ -1,4 +1,6 @@
 """A day of news from recorded answers: archive, one page, named gaps and the estimate."""
+import json
+from pathlib import Path
 import re
 import unittest
 from unittest.mock import patch
@@ -77,6 +79,27 @@ class Day(unittest.TestCase):
         # Both prompts carry the instructions of the profile, not only the few words of the news.
         self.assertGreater(small["tokens_in"], 600)
         self.assertEqual((empty["news"], empty["cost"]["requests"], empty["cost"]["dollars"]), ([], 0, 0))
+
+    def test_github_finds_small_tools_without_losing_or_repeating_the_general_list(self):
+        sources = json.loads((Path(__file__).parents[1] / "config/sources.json").read_text())["sources"]
+        entry = next(e for e in sources if e["name"] == "github_rising")
+
+        def repo(name, **fields):
+            return dict(dict(full_name="Demo/" + name, html_url="https://github.com/Demo/" + name,
+                             created_at="2026-12-29T09:00:00Z"), **fields)
+
+        general = dict(json={"items": [repo("News"), repo("Both")]}, match=["stars%3A%3E%3D50", "per_page=50"])
+        tools = dict(json={"items": [repo("Both"), repo("Sprites"), repo("Board"), repo("Copy", fork=True),
+                                     repo("Old", created_at="2026-12-20T01:00:00Z")]},
+                     match=["created%3A%3E2026-12-27", "stars%3A%3E%3D2", "godot", "OR", "coding%20agent"])
+        packet = day.read(entry, run="r", start="2026-12-28T10:00:00Z", end=AT, fixtures=[general, tools])
+        self.assertCountEqual([row["external_id"] for row in packet["items"]],
+                              ["demo/news", "demo/both", "demo/sprites", "demo/board"])
+
+        busy = dict(status_code=429, headers={"Retry-After": "120"})
+        partial = day.read(entry, run="p", start="2026-12-28T10:00:00Z", end=AT, fixtures=[general, busy])
+        self.assertEqual([row["external_id"] for row in partial["items"]], ["demo/news", "demo/both"])
+        self.assertEqual((partial["status"], partial["retry_after"]), ("partial_failure", "120"))
 
     def test_open_lists_keep_the_day_and_report_broken_rows(self):
         entries = [

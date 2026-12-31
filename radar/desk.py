@@ -180,8 +180,17 @@ def line(number, job):
     item = job["item"]
     title = item["title"].removesuffix("…")
     text = item["text"].removeprefix(title)[:400].strip()
+    if text and title.endswith(": " + text):
+        text = ""
     author = " @" + urlsplit(job["source_url"]).path.split("/")[1] if posted(job["source_url"]) else ""
-    return f'{number}. [{job["source"].partition(":")[2]}{author}] {item["title"]}' + (f" — {text}" if text else "")
+    headline = f'{number}. [{job["source"].partition(":")[2]}{author}] {item["title"]}' + (f" — {text}" if text else "")
+    # A linked repository may be invisible in the words of a post or Show HN.
+    repos = []
+    for url in behind(job):
+        match = re.fullmatch(r"https://(github\.com/[\w-]{1,39}/[\w.-]{1,100})/?(?:[?#].*)?", url, re.ASCII | re.I)
+        if match and match[1] not in headline and match[1] not in repos:
+            repos.append(match[1])
+    return headline + (" (" + ", ".join(repos) + ")" if repos else "")
 
 
 def addresses(job):
