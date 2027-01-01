@@ -877,9 +877,9 @@ class Desk:
                 row["card"] = None
             elif rel == "event" and len(new) >= 5:
                 age = moment(at) - moment(past[card-1]["at"])
-                early = age <= JOIN and verdict.get("when") == "before"
+                early = verdict.get("when") == "before"
                 if early and not self.room(past[card-1], at):
-                    row.update(do="same", card=card, new="")        # older than the card, and the card is full
+                    row.update(do="same", card=card, new="")        # older than the card, and the card takes no more
                 elif early or age <= BURST and self.room(past[card-1], at):
                     # Another side of what has just been told. It belongs to the same message.
                     row.update(do="more", card=card, new=new, firm=True)
@@ -907,7 +907,7 @@ class Desk:
     @staticmethod
     def own_story(job, row, title=""):
         """What a story needs when the editor has taken its record for a repeat."""
-        return dict(score=job["score"], level="strong" if pressing(job) else "news", title=title or row.get("fact"), why=job.get("reason"))
+        return dict(score=max(job["score"] or 0, SEND if job.get("raised") else 0), level="strong" if pressing(job) else "news", title=title or row.get("fact"), why=job.get("reason"))
 
     @staticmethod
     def room(old, at):

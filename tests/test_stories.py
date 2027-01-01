@@ -178,6 +178,8 @@ class StoryTests(Stand):
         self.assertEqual(len(self.wire.cards()), 1)     # what had happened before the card is no new event
         self.again("08:20", "Access restored", rel="event", new="Anthropic вернула SpaceX доступ к Claude")
         self.assertEqual(len(self.wire.cards()), 2)
+        self.again("15:00", "It began a year ago", rel="event", when="before", new="Копирование началось год назад")
+        self.assertEqual(len(self.wire.cards()), 2)     # hours later too
 
     def test_events_that_find_no_room_in_one_round_come_in_the_next(self):
         self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
@@ -423,6 +425,8 @@ class PaceTests(Stand):
     def test_a_story_loud_in_channels_is_urgent_for_the_money(self):
         self.assertEqual([desk.pressing(job) for job in (dict(score=8), dict(score=9), dict(score=7, raised=3), dict(score=None))],
                          [False, True, True, False])
+        # Nor does a wrong link send it back under the bar with the mark of the first reading.
+        self.assertEqual([self.desk.own_story(job, {})["score"] for job in (dict(score=5, raised=3), dict(score=8, raised=3), dict(score=5))], [7, 8, 5])
 
     def test_an_ordinary_card_of_a_loud_record_is_paid_from_the_reserve(self):
         self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
@@ -434,7 +438,8 @@ class PaceTests(Stand):
 
     def test_a_card_without_money_waits_for_the_new_day(self):
         self.model.events = {"Beam": dict(s=8, e="beam")}
-        self.feed("feed:a", at("20:00"), "Beam")
+        self.feed("feed:a", at("20:00"), "Beam", "Beam снова")
+        self.model.decide = lambda items, lines: [sends()(items, lines)[0], {"n": 2, "do": "join", "with": 1}][:len(lines)]
         whole = self.models.complete
         self.models.complete = lambda *args, **kw: dict(status="budget") if kw["stage"] == "card" else whole(*args, **kw)
         for minute in range(6, 50, 2):
