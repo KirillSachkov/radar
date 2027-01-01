@@ -36,6 +36,7 @@ def anchor(url, label):
 class Reader(Bot):
     stream = True
     max_age = timedelta(days=2)
+    gap = 900           # seconds between messages when several cards are ready
     listened = None
 
     def hidden(self):
@@ -60,6 +61,29 @@ class Reader(Bot):
             super().tick(at=at)
             self.listen(at)
             self.warn(at)
+
+    def line(self, rows, at):
+        """Fresh urgent cards leave at once. Of all the others one leaves at a time, `gap` after the last message.
+
+        Whatever held the queue back – the money, a failure, a pause – it comes evenly and not as a pile."""
+        now = moment(at).timestamp()
+        cards = {row["id"]: job for row in rows for job in self._cards(row["id"])[:1]}
+        keys = {job["assessment_id"]: key for key, job in cards.items()}
+        loud = [row["id"] for row in rows if row["urgent"] and row["id"] in cards
+                and now - moment(cards[row["id"]]["change"]["first_seen_at"]).timestamp() < LATE]
+        ahead = []          # A story opens before its continuation, even when only the continuation is urgent.
+        for key in loud:
+            story = [key]
+            while (key := keys.get(cards[key].get("card", {}).get("before"))) and key not in story:
+                story.insert(0, key)
+            ahead += [key for key in story if key not in ahead]
+        last, = self.db.execute("""SELECT max(attempted) FROM bot_delivery WHERE project=? AND recipient=?
+                                   AND status IN ('sent','sending','unknown')""", self.scope).fetchone()
+        if not ahead and (last is None or now - last >= self.gap):
+            ahead = [row["id"] for row in rows if row["id"] in cards][:1]
+        found = {row["id"]: row for row in rows}
+        # A withdrawn card is closed without a message, so it does not wait.
+        return [found[key] for key in ahead] + [row for row in rows if row["id"] not in cards]
 
     warned_at = None
 

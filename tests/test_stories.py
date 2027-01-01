@@ -198,7 +198,7 @@ class StoryTests(Stand):
         self.models.transport = called
         self.model.events = {fact: dict(s=9, e=f"event-{n}") for n, fact in enumerate(facts)}
         self.feed("feed:b", at("08:10"), *facts)
-        for minute in (12, 13, 14):
+        for minute in (12, 13, 14, 40, 56):
             self.tick(at(f"08:{minute}"))
         told = self.edits()[-1] + "".join(card["text"] for card in self.wire.cards()[1:])
         self.assertEqual([fact in told for fact in facts], [True] * 5)
@@ -507,3 +507,97 @@ class PaceTests(Stand):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvenTests(Stand):
+    """02.01.2027: nothing from 15:33 to midnight, then ten cards in three minutes."""
+    def minutes(self, start, count):
+        for n in range(count):
+            self.tick((moment(at(start)) + timedelta(minutes=n)).isoformat())
+
+    def left(self):
+        """Minutes since 29.12 00:00 when each card left, in the order of the chat."""
+        rows = self.archive.db.execute("SELECT attempted FROM bot_delivery WHERE status='sent' ORDER BY message_id")
+        return [round((row[0] - moment(at("00:00")).timestamp()) / 60) for row in rows]
+
+    def spend(self, rubles):
+        patch.stopall()
+        patch.object(Models, "today", lambda models: dict(spent=int(rubles * 1e6), left=int((100 - rubles) * 1e6), limit=100_000_000)).start()
+        self.addCleanup(patch.stopall)
+
+    def test_what_gathered_before_midnight_comes_evenly_and_once(self):
+        self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
+        self.model.decide = sends()
+        self.model.events = {f"Beam {n}": dict(s=8, e=f"beam-{n}") for n in range(8)}
+        self.spend(91)
+        self.feed("feed:a", at("22:00"), *[f"Beam {n} {'я' * n}" for n in range(8)])
+        self.minutes("22:01", 119)
+        self.assertEqual(self.left(), [])
+        self.spend(0)
+        self.minutes("23:59", 150)
+        left = self.left()
+        self.assertEqual(len(left), 8)
+        self.assertEqual({b - a for a, b in zip(left, left[1:])}, {15})
+        self.assertEqual(len({card["text"] for card in self.wire.cards()}), 8)
+
+    def test_fresh_urgent_news_does_not_stand_in_the_queue_and_old_one_does(self):
+        self.model.decide = sends()
+        self.model.events = {"Beam": dict(s=8, e="beam"), "Atlas": dict(s=9, e="atlas")}
+        self.feed("feed:a", at("10:00"), *[f"Beam {'я' * n}" for n in range(1, 5)])
+        self.minutes("10:02", 3)
+        self.assertEqual(len(self.wire.cards()), 1)
+        loud = sends()
+        self.model.decide = lambda items, lines: [dict(row, level="urgent", score=9) for row in loud(items, lines)]
+        self.feed("feed:b", at("10:05"), "Atlas")
+        self.minutes("10:05", 2)
+        self.assertIn("Atlas", self.wire.cards()[-1]["text"])
+        self.assertEqual(len(self.wire.cards()), 2)
+        self.minutes("10:07", 60)
+        self.assertEqual(self.left()[2:], [self.left()[1] + 15 * n for n in (1, 2, 3)])
+        # What a pause held for hours is no longer urgent enough to come in a pile.
+        self.command("/pause", at("11:10"))
+        self.model.events = {"Compass": dict(s=9, e="compass"), "Delta": dict(s=9, e="delta")}
+        self.feed("feed:c", at("11:11"), "Compass вышел", "Delta закрыта навсегда")
+        self.minutes("11:12", 1)
+        self.command("/resume", at("13:00"))
+        self.minutes("13:00", 40)
+        self.assertEqual([b - a for a, b in zip(self.left()[5:], self.left()[6:])], [15])
+
+    def test_a_story_opens_before_its_urgent_continuation(self):
+        self.model.decide = sends()
+        self.feed("feed:a", at("10:00"), "Atlas", "Beam для голоса")
+        self.minutes("10:02", 1)
+        waiting, = self.archive.db.execute("""SELECT d.id,a.snapshot,a.assessment_id FROM bot_delivery d JOIN bot_cards c ON c.delivery=d.id
+                                              JOIN assessments a USING(assessment_id) WHERE d.status='pending'""").fetchall()
+        self.model.events = {"Compass": dict(s=9, e="compass")}
+        self.feed("feed:b", at("10:04"), "Compass отозван")
+        for minute in range(4, 12):
+            self.now = at(f"10:{minute:02}")
+            self.desk.step(self.now, on_saved=self.bot.on_saved)
+        with self.archive.db as db:
+            key, = db.execute("SELECT max(id) FROM bot_delivery").fetchone()
+            self.assertNotEqual(key, waiting["id"])
+            db.execute("UPDATE bot_delivery SET urgent=1 WHERE id=?", (key,))
+            db.execute("""UPDATE assessments SET snapshot=json_set(snapshot,'$.card.before',?,'$.change.urgent',json('true'))
+                          WHERE assessment_id=(SELECT assessment_id FROM bot_cards WHERE delivery=?)""", (waiting["assessment_id"], key))
+        self.bot.tick(at=at("10:12"))
+        rows = [row[0] for row in self.archive.db.execute("SELECT id FROM bot_delivery WHERE status='sent' ORDER BY message_id")]
+        self.assertEqual(rows[1:], [waiting["id"], key])
+        self.assertEqual(self.wire.cards()[-1]["reply_parameters"]["message_id"], 2)
+
+    def test_money_ahead_of_the_clock_is_spread_to_midnight(self):
+        self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
+        self.desk.plan = 80_000_000
+        self.spend(40)
+        self.assertEqual(self.desk.spread(at("18:00")), timedelta(0))
+        self.spend(80)
+        self.assertEqual(self.desk.spread(at("16:00")), timedelta(hours=1))         # 8 ₽ for eight hours
+        self.model.decide = lambda items, lines: [dict(n=int(n), do="skip", why="мимо") for n, _ in lines]
+        self.feed("feed:a", at("15:30"), *[f"Beam {'я' * n}" for n in range(1, 50)])
+        self.minutes("16:00", 121)
+        self.assertEqual(self.model.stages().count("choice"), 3)        # a pile of 49 used to take five questions at once
+        # An urgent story does not wait for its turn.
+        self.model.mark = dict(s=9, e="atlas")
+        self.feed("feed:b", at("18:05"), "Atlas")
+        self.minutes("18:06", 2)
+        self.assertEqual(self.model.stages().count("choice"), 4)

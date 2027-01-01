@@ -368,14 +368,18 @@ class StreamTests(Stand):
                 self.assertEqual(len(self.wire.cards()), came)
         self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["stage"], "freshness")
 
+    @patch.object(Reader, "gap", 0)
     def test_archive_context_after_many_marks_does_not_stop_the_stream(self):
         self.feed("feed:a", at("08:00"), *[f"Beam номер {'я' * n}" for n in range(1, 12)])
-        self.tick(at("08:02"))
+        for minute in range(2, 15):
+            self.tick(at(f"08:{minute:02}"))
+        self.assertEqual(len(self.wire.cards()), 11)
         for n, card in enumerate(self.wire.cards(), 1):
             button = card["reply_markup"]["inline_keyboard"][0][0]
-            self.command(button["callback_data"], at("08:05"), callback=str(n), message=dict(message_id=n))
-        self.feed("feed:b", at("08:10"), "Atlas и Beam")
-        self.tick(at("08:12"))
+            self.command(button["callback_data"], at("08:15"), callback=str(n), message=dict(message_id=n))
+        self.feed("feed:b", at("08:20"), "Atlas и Beam")
+        for minute in (22, 23):
+            self.tick(at(f"08:{minute}"))
         self.assertIn("Atlas", self.wire.cards()[-1]["text"])
 
     def test_rattle_retelling_is_old_even_if_the_release_was_never_sent(self):
@@ -482,12 +486,13 @@ class StreamTests(Stand):
         self.assertIn("Уже приходило: «Вышел Atlas 2»", search(self.archive.db, PROJECT, USER, "says vendor", decisions=True)[0]["reason"])
         self.assertEqual(self.bot.delays(at("08:16"))["median"], 60)
 
+    @patch.object(Reader, "gap", 0)
     def test_every_story_comes_at_any_hour_and_loud_news_rings_by_day(self):
         self.feed("feed:a", at("10:00"), *[f"Beam номер {'я' * n}" for n in range(1, 31)])
-        for minute in range(1, 6):
-            self.tick(at(f"10:0{minute}"))
+        for minute in range(1, 35):
+            self.tick(at(f"10:{minute:02}"))
         self.assertEqual(len(self.wire.cards()), 30)
-        self.assertEqual(self.bot.delays(at("10:10"))["sent"], 30)
+        self.assertEqual(self.bot.delays(at("10:40"))["sent"], 30)
         self.model.story = dict(level="urgent")
         for clock, silent in (("12:00", False), ("23:30", True), ("03:00", True)):
             day = 30 if clock == "03:00" else 29
@@ -577,6 +582,7 @@ class StreamTests(Stand):
                 self.restart()
                 self.tick(at("08:04"))
                 self.tick(at("08:06"))
+                self.tick(at("08:20"))
                 self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
                 self.assertEqual(len(self.wire.cards()), 2)
 
@@ -737,11 +743,11 @@ class StreamTests(Stand):
                         self.wire.chat[1] = dict(text="Личная лента Radar", reply_markup={})
                     self.feed("feed:a", at("08:00"), "Вышел Atlas 2", "Beam для голоса")
                     self.wire.lost = list(lost)
-                    for minute in range(2, 12):
+                    for minute in range(2, 40):
                         self.tick(at(f"08:{minute:02}"))
                     self.assertEqual(sorted(re.findall("Atlas|Beam|Radar", " ".join(m["text"] for m in self.wire.chat.values()))),
                                      ["Atlas", "Beam", *["Radar"] * menu])
-                    self.assertEqual(self.bot.status(at=at("08:12"))["delivery"], {"sent": 2})
+                    self.assertEqual(self.bot.status(at=at("08:40"))["delivery"], {"sent": 2})
 
     def test_one_news_the_model_refuses_does_not_stop_the_others(self):
         for stage in ("triage", "choice"):
@@ -773,6 +779,7 @@ class StreamTests(Stand):
         self.tick(at("09:02"))
         self.assertEqual(len(self.wire.cards()), 1)
 
+    @patch.object(Reader, "gap", 0)
     def test_hours_without_a_model_lose_nothing_and_cost_little(self):
         for stage in ("triage", "choice"):
             for silent in (True, False):
@@ -806,7 +813,7 @@ class StreamTests(Stand):
                 for minute in range(2, 30):         # the search fails for longer than the stream waits for it
                     self.tick(at(f"08:{minute:02}"))
                 down[0] = False
-                for minute in range(30, 40):
+                for minute in range(30, 60):
                     self.tick(at(f"08:{minute:02}"))
                 self.assertEqual(sorted(re.findall("Atlas|Beam", " ".join(m["text"] for m in self.wire.chat.values()))), ["Atlas", "Beam"])
                 for message in self.wire.chat.values():
@@ -896,6 +903,7 @@ class StreamTests(Stand):
         self.restart()
         self.desk.read = lambda url: dict(url=url, text="Страница изменилась", links=[])
         self.tick(at("08:04"))
+        self.tick(at("08:20"))
         self.assertEqual(self.model.stages(), ["triage", "choice", "card", "card"])
         self.assertEqual(len(self.wire.cards()), 2)
 

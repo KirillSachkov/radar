@@ -37,6 +37,7 @@ SOON = timedelta(minutes=2)    # the longest an ordinary candidate waits for com
 LATER = timedelta(minutes=15)  # the same for one that looks like a sent story: most of them are retellings
 LOUD_LATER = timedelta(minutes=5)   # and for a loud one among those
 SLOWEST = 8                    # how many times longer ordinary news waits when the day's money runs ahead of the clock
+QUESTION = 1_000_000           # what a question to the editor costs with its cards, from above
 BACKLOG = timedelta(hours=3)   # how old news may be when the stream or a source begins
 MEMORY = timedelta(days=30)    # a story known this long does not come again
 RECENT = timedelta(days=3)     # an older event is no news, and the titles of such cards are always shown
@@ -1082,9 +1083,12 @@ class Desk:
 
     # Money of the day
 
+    def kept(self):
+        return min((route.keep for route in self.editor.text), default=0) if self.editor else 0
+
     def scarce(self):
         """Only the money kept for urgent news is left, or about to be: a reserve for one call is up to a tenth of it."""
-        keep = min((route.keep for route in self.editor.text), default=0) if self.editor else 0
+        keep = self.kept()
         left = self.editor.today()["left"] if keep else None
         return left is not None and left <= keep * 1.2
 
@@ -1098,8 +1102,21 @@ class Desk:
         over = self.editor.today()["spent"] / (self.plan * share) - 1
         return 1 + min(SLOWEST - 1, max(0, over) * 10)
 
+    def spread(self, at):
+        """The least time between questions about ordinary news. When the money runs ahead of the clock, what is left of it
+        is divided up to midnight. A pile of old candidates would otherwise spend it at once and then wait for 00:00."""
+        if self.pace(at) <= 1 or (today := self.editor.today())["left"] is None:
+            return timedelta(0)
+        local = moment(at).astimezone(ZONE)
+        rest = timedelta(days=1) - timedelta(hours=local.hour, minutes=local.minute, seconds=local.second)
+        return rest * min(1, QUESTION / max(1, today["left"] - self.kept() * 1.2))
+
     def due(self, waiting, at):
         """Whether the waiting candidates are worth a question now. Likeness to a sent story only delays, never drops."""
+        if not any(map(pressing, waiting)) and (spread := self.spread(at)):
+            last = self.db.execute("SELECT max(at) FROM desk_slots WHERE project=? AND slot GLOB 'stream:*'", (self.project,)).fetchone()[0]
+            if last and moment(at) - moment(last) < spread:
+                return False
         if len(waiting) >= ROUND:
             return True
         pace, view, came = self.pace(at), None, []

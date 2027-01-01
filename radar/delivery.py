@@ -147,6 +147,10 @@ class Delivery:
             SELECT snapshot,assessment_id FROM bot_cards JOIN assessments USING(assessment_id)
             WHERE delivery=? AND project=? ORDER BY bot_cards.rowid""", (key, self.project)) if row[1] not in hidden]
 
+    def line(self, rows, at):
+        """The part of the queue that leaves now, in its order."""
+        return rows
+
     def status(self, *, at):
         self.require_access()
         row = self._settings()
@@ -244,6 +248,7 @@ class Delivery:
             SELECT * FROM bot_delivery WHERE project=? AND recipient=? AND status='pending'
             AND queued<=? AND (urgent OR ?) ORDER BY urgent DESC,id""",
             (*self.scope, now.timestamp(), due)).fetchall()
+        rows = self.line(rows, at)
         if not rows:
             return
         changes = self.changes(rows, at)
