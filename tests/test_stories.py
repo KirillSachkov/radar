@@ -6,7 +6,7 @@ import re
 import unittest
 from unittest.mock import patch
 
-from radar import desk, service
+from radar import desk, freshness
 from radar.desk import codes, prior
 from radar.events import moment
 from radar.models import Models, Route
@@ -67,7 +67,7 @@ class StoryTests(Stand):
         """«Google says hacker stole code» came again: it was compared with the first card, not with the second."""
         self.told("08:00", "Google подтвердила взлом Gemini")
         first = self.desk.sent(at("08:05"))[0]
-        self.model.story, self.model.decide = dict(fresh="Google: код скопирован"), None
+        self.model.story = dict(fresh="Google: код скопирован")
         code = codes([first])[0]
         self.model.decide = lambda items, lines: [dict(sends()(items, lines)[0], card=code, new="Google: код скопирован")]
         self.model.verdict = dict(rel="event", card=code, when="after", new="Google: код скопирован")
@@ -107,9 +107,9 @@ class StoryTests(Stand):
         facts = ["Копирование продолжалось больше года", "Доступ отключён также сотрудникам Tesla",
                  "Ноябрьская жалоба осталась без ответа", "Четвёртая подробность лишняя"]
         for n, fact in enumerate(facts):
-            # The model insists on a new event. What comes this soon is another side of the same publication.
+            # Within half an hour even "a new event" is another side of the same publication.
             self.model.decide = lambda items, lines, fact=fact: [dict(sends()(items, lines)[0], card=code, new=fact)]
-            self.model.verdict = dict(rel="event", card=code, when="after" if n < 2 else "unknown", new=fact)
+            self.model.verdict = dict(rel="event" if n < 2 else "more", card=code, when="after", new=fact)
             self.model.events = {"SpaceX": dict(s=9, e="spacex-grok-claude")}
             self.feed("feed:b", at(f"08:{15 + 10 * n}"), f"SpaceX и Claude, пересказ {'я' * (n + 1)}")
             self.tick(at(f"08:{21 + 10 * n}"))
@@ -147,6 +147,147 @@ class StoryTests(Stand):
         self.tick(at("09:02"))
         self.assertEqual(len(self.wire.cards()), 2)
         self.assertIn("Продолжение", self.wire.cards()[1]["text"])
+
+    def again(self, clock, title, *, do="same", score=9, label=None, **verdict):
+        """A record the editor ties to the only card, and what the second look says about it."""
+        code = codes(self.desk.sent(self.now))[0]
+        self.model.decide = lambda items, lines: [dict(sends()(items, lines)[0], card=code, do=do, new=verdict.get("new"))]
+        self.model.verdict = dict(dict(card=code, when="after"), **verdict)
+        self.model.events = {title: dict(s=score, e=label or "-".join(re.findall("[a-z0-9]+", title.lower())) or "other-story")}
+        self.feed("feed:b", at(clock), title)
+        for minutes in (2, 6):
+            self.tick((moment(at(clock)) + timedelta(minutes=minutes)).isoformat())
+
+    def test_a_reversal_within_half_an_hour_is_seen_in_the_message(self):
+        """One word tells «закрыла доступ» from «вернула доступ», so likeness of words must not swallow it."""
+        self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
+        fact = "Anthropic вернула SpaceX доступ к Claude"
+        self.again("08:20", "Access restored", rel="event", new=fact)
+        self.assertEqual(len(self.wire.cards()), 1)
+        self.assertIn(fact, self.edits()[-1])
+
+    def test_an_event_without_room_in_the_card_is_a_message(self):
+        self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
+        old = self.desk.sent(self.now)[0]
+        old["card"]["more"] = [dict(at=at("08:05"), text=f"Деталь {n}", url="https://a.example") for n in range(3)]
+        with self.archive.db:
+            self.desk._finish(old)
+        self.again("08:20", "Access restored", rel="event", new="Anthropic вернула SpaceX доступ к Claude")
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_the_second_look_finds_the_release_the_editor_took_for_the_announcement(self):
+        """Grok 5 was announced in the evening and released at midnight. Labels and words of the two are alike."""
+        self.told("08:00", "Маск анонсировал Grok 5")
+        for score, when, came in ((7, "13:00", 1), (8, "14:00", 2)):
+            self.again(when, "Grok 5 beta is out " + when, score=score, label="grok-5", rel="event", new="Grok 5 доступен")
+            self.assertEqual(len(self.wire.cards()), came)
+
+    def test_a_confirmed_event_needs_no_higher_mark_than_the_first_reading_gives(self):
+        """The first reading gives a turn of a known story 7, the bar of a continuation is 8."""
+        self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
+        self.again("13:00", "Access restored", score=7, rel="event", new="Anthropic вернула SpaceX доступ к Claude")
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_the_earliest_of_the_joined_publications_dates_the_story(self):
+        self.feed("feed:a", at("08:00"), "Рецепт")         # the source is no new one, so its late record counts
+        for source, title, when in (("feed:a", "Atlas, первый рассказ", at("09:00")), ("feed:b", "Atlas 2", at("10:00", 30))):
+            self.archive.grant(PROJECT, source)
+            self.models.allow(PROJECT, source, providers=[URL])
+            self.archive.ingest(dict(schema=1, mode="live", source=source, run=source, adapter_revision="t:1", observed_at=at("10:00", 30), compact=True,
+                                     items=[dict(external_id=title, title=title, text="", published_at=when, source_url=f"https://{source[5:]}.example/1")]))
+        self.model.decide = lambda items, lines: [dict(sends()(items, lines)[n], **({} if "Atlas 2" in title else {"do": "join", "with": 1 + ["Atlas 2" in t for _, t in lines].index(True)}))
+                                                  for n, (_, title) in enumerate(lines)]
+        self.model.page = dict(event="2026-12-29")
+        self.tick(at("10:02", 30))
+        self.tick(at("10:03", 30))
+        self.assertEqual(self.wire.cards(), [])
+        self.assertEqual(self.rejected("Atlas 2")["stage"], "freshness")
+
+    def test_an_answer_of_unknown_time_after_half_an_hour_is_a_message(self):
+        self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
+        self.again("10:00", "Musk answers", rel="event", when="unknown", new="Маск: доступ отключил он сам")
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_half_an_answer_does_not_confirm_an_unrelated_card(self):
+        for verdict in (dict(rel="event", new=None), dict(rel="да"), dict(rel=None)):
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.told("08:00", "Codex Cloud получил новые лимиты")
+                self.again("12:00", "SpaceX covertly used Claude", **verdict)
+                job, = [job for job in self.desk.since(self.now) if "SpaceX" in job["item"]["title"]]
+                self.assertNotEqual(job["stage"], "repeat")
+
+    def test_a_silent_second_look_does_not_use_up_the_chance_of_a_refuted_repeat(self):
+        self.told("08:00", "Codex Cloud получил новые лимиты")
+        code, = codes(self.desk.sent(self.now))
+        self.model.decide = lambda items, lines: [dict(n=int(n), do="same", card=code) for n, _ in lines]
+        self.model.events = {"NSA": dict(s=9, e="nsa-algorithms")}
+        self.feed("feed:b", at("12:00"), "NSA names weak algorithms")
+        for minute, verdict in ((2, dict(n=99)), (4, dict(rel="other", card=None)), (6, dict(rel="other", card=None))):
+            self.model.verdict = verdict
+            self.tick(at(f"12:{minute:02}"))
+        self.assertEqual(len(self.wire.cards()), 2)
+        self.assertIn("Важное", self.wire.cards()[-1]["text"])      # loud for the first reading, so it rings
+
+    def test_a_refuted_repeat_may_still_repeat_a_newer_card(self):
+        self.told("08:00", "Codex Cloud получил новые лимиты")
+        old, = codes(self.desk.sent(self.now))
+        self.model.events = {"NSA": dict(s=9, e="nsa-algorithms")}
+        self.model.decide = lambda items, lines: [dict(sends()(items, lines)[0]), dict(n=2, do="same", card=old)][:len(lines)]
+        self.model.verdict = dict(rel="other", card=None)
+        self.feed("feed:b", at("12:00"), "NSA names weak algorithms", "NSA lists the weak algorithms")
+        self.tick(at("12:02"))
+        self.assertEqual(len(self.wire.cards()), 2)
+        new = codes(self.desk.sent(at("12:03")))[1]
+        self.model.decide = lambda items, lines: [dict(n=int(n), do="same", card=new) for n, _ in lines]
+        self.model.verdict = dict(rel="same", card=new)
+        self.tick(at("12:04"))
+        self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_a_detail_only_the_writer_ties_to_a_fresh_card_goes_into_it(self):
+        for when, came in (("08:10", 1), ("09:00", 2)):
+            with self.subTest(when=when):
+                self.setUp()
+                self.told("08:00", "SpaceX тайно учила Grok на Claude")
+                code, = codes(self.desk.sent(self.now))
+                self.model.page = dict(known=code, fresh="Копирование продолжалось больше года")
+                self.told_by_page(when)
+                self.assertEqual(len(self.wire.cards()), came)
+                self.assertEqual(bool(self.edits()), came == 1)
+
+    def told_by_page(self, when):
+        title = "Инженеры рассказали подробности"
+        self.model.decide, self.model.verdict = sends(), dict(rel="other", card=None)
+        self.model.events = {title: dict(s=9, e="engineers-tell")}
+        self.feed("feed:b", at(when), title)
+        for minutes in (2, 3):
+            self.tick((moment(at(when)) + timedelta(minutes=minutes)).isoformat())
+
+    def test_a_morning_publication_of_an_evening_event_lives_a_whole_day(self):
+        answer = dict(event="2026-12-28", basis="Заявление компании", earlier=0)
+        for seen, now, drop in ((at("10:00"), at("00:01", 30), None), (at("10:00"), at("09:59", 30), None), (at("10:00"), at("10:01", 30), "minor"),
+                                (at("10:00", 30), at("12:00", 30), "minor")):
+            self.assertEqual(freshness.verdict(answer, [], now, False, seen).get("drop"), drop, (seen, now))
+
+    def test_an_earlier_report_of_the_last_day_moves_the_date_and_an_older_one_denies_it(self):
+        answer = dict(event="2026-12-30", basis="Заявление компании", earlier=1)
+        for told, drop in ((at("14:00"), None), (at("10:00"), "unknown")):
+            result = freshness.verdict(answer, [dict(date="2026-12-29", at=told)], at("12:00", 30), False, at("11:50", 30))
+            self.assertEqual((result.get("drop"), result.get("event")), (drop, None if drop else "2026-12-29"))
+
+    def test_a_new_story_like_a_recent_card_gets_a_second_look(self):
+        """The editor sent one story twice in other words and named no card."""
+        for label, came in (("anthropic-closes-spacex-access", 1), ("meta-opens-lab", 2)):
+            with self.subTest(label=label):
+                self.setUp()
+                self.told("08:00", "Anthropic closes SpaceX access")
+                code, = codes(self.desk.sent(self.now))
+                self.model.decide, self.model.verdict = sends(), dict(rel="same", card=code)
+                self.model.events = {"Доступ": dict(s=9, e=label)}
+                self.feed("feed:b", at("12:00"), "Доступ закрыт")
+                self.tick(at("12:02"))
+                self.tick(at("12:06"))
+                self.assertEqual(len(self.wire.cards()), came)
 
     def test_a_card_keeps_its_name_and_the_question_its_beginning(self):
         """Numbers of records were taken for numbers of cards, and every new card changed the whole question."""
@@ -233,6 +374,46 @@ class PaceTests(Stand):
         self.addCleanup(patch.stopall)
         self.tick(at("00:10", 30))
         self.assertIn("Beam", str(self.wire.cards()[-1]))       # the others wait for the new day
+
+    def test_one_failure_does_not_put_an_urgent_story_behind_a_dozen_ordinary_ones(self):
+        self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
+        self.spend(91)
+        self.model.events = {"Beam": dict(s=8, e="beam"), "Atlas": dict(s=9, e="atlas")}
+        self.feed("feed:a", at("20:00"), "Atlas", *[f"Beam {'я' * n}" for n in range(1, 13)])
+        self.model.garbage = dict(choice="ошибка")
+        self.tick(at("20:06"))
+        self.model.garbage = {}
+        for minute in (10, 20, 30):
+            self.tick(at(f"20:{minute}"))
+        self.assertEqual(["Atlas" in card["text"] for card in self.wire.cards()], [True])
+
+    def test_a_story_loud_in_channels_is_urgent_for_the_money(self):
+        self.assertEqual([desk.pressing(job) for job in (dict(score=8), dict(score=9), dict(score=7, raised=3), dict(score=None))],
+                         [False, True, True, False])
+
+    def test_an_ordinary_card_of_a_loud_record_is_paid_from_the_reserve(self):
+        self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
+        self.spend(91)
+        self.model.story = dict(level="news")
+        self.feed("feed:a", at("20:00"), "Atlas")
+        self.tick(at("20:06"))
+        self.assertEqual(len(self.wire.cards()), 1)
+
+    def test_a_card_without_money_waits_for_the_new_day(self):
+        self.model.events = {"Beam": dict(s=8, e="beam")}
+        self.feed("feed:a", at("20:00"), "Beam")
+        whole = self.models.complete
+        self.models.complete = lambda *args, **kw: dict(status="budget") if kw["stage"] == "card" else whole(*args, **kw)
+        for minute in range(6, 50, 2):
+            self.tick(at(f"20:{minute:02}"))
+        self.assertEqual(self.wire.cards(), [])
+        self.models.complete = whole
+        self.tick(at("00:05", 30))
+        self.assertEqual(len(self.wire.cards()), 1)
+
+    def test_a_strange_list_does_not_close_a_hundred_papers(self):
+        self.assertEqual([desk.sifted(dict(items=items)) for items in ([], [2, 5], ["2"], [dict(n=2)], ["первая"], "2", [None], [900])],
+                         [[], [2, 5], [2], [2], None, None, None, None])
 
     def test_arxiv_is_read_by_titles_once_and_only_the_chosen_get_a_full_reading(self):
         """922 of 3281 publications of a day were papers, half of them twice."""

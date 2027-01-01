@@ -86,7 +86,8 @@ def verdict(answer, reports, at, important, seen=None):
     """An earlier report proves the fact was known by that day, even without an exact release date.
 
     `seen` is the earliest publication we hold about the story. An ordinary story is news for a day after the first
-    publication: midnight alone makes nothing old. Of an event with no more than a date the end of that day counts."""
+    publication: midnight alone makes nothing old. The end of the day of the event counts when nothing was published
+    by the day after it."""
     today = day(at)
     try:
         event = date.fromisoformat(str(answer.get("event")))
@@ -108,8 +109,10 @@ def verdict(answer, reports, at, important, seen=None):
     if (not event or event > today or not isinstance(basis, str) or len(basis.strip()) < 5
             or reports and (type(match) is not int or not 0 <= match <= len(reports))):
         return dict(drop="unknown")
-    stamps = [datetime.combine(event + timedelta(days=1), clock(), ZONE), *(moment(s) for s in (seen, report and report.get("at")) if s)]
-    first = min(stamps)
+    first, over = min((moment(s) for s in (seen, report and report.get("at")) if s), default=None), datetime.combine(event + timedelta(days=1), clock(), ZONE)
+    # An event of the evening is often published the next morning. Of an older one we have only missed the first publication.
+    if not first or event < first.astimezone(ZONE).date() - timedelta(days=1):
+        first = min(first or over, over)
     if event < today and not important and moment(at) - first > YOUNG:
         return dict(drop="minor", event=str(event))
     return dict(event=str(event), basis=" ".join(basis.split())[:180], first=utc(first.isoformat()))

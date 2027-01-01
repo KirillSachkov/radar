@@ -69,7 +69,8 @@ class MemoryTests(Stand):
         self.model.mark = dict(mark="m1")
         self.feed("feed:a", at("09:00"), "Рецепт пирога")
         self.tick(at("09:02"))
-        system = self.model.prompts[-1][1]
-        self.assertIn("m1. мимо, идея поста: Рецепт шарлотки", system)
-        self.assertNotIn("m12.", system)            # not every mark in every question
+        _, system, user = self.model.prompts[-1]
+        self.assertIn("m1. мимо, идея поста: Рецепт шарлотки", user)      # after what the provider has in its cache
+        self.assertNotIn("шарлотки", system)
+        self.assertNotIn("m12.", system + user)            # not every mark in every question
         self.assertNotIn("swayed", self.desk.since(at("09:03"), status="rejected")[-1])

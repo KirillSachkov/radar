@@ -39,9 +39,10 @@ CREATE TABLE IF NOT EXISTS model_days (
 );
 CREATE INDEX IF NOT EXISTS spending_by_day ON model_days(day);
 
--- Which model answered and how much of the request its provider had in the cache.
+-- Which model answered and how much of the request its provider had in the cache. No foreign key: a release without
+-- this table must still be able to restore a copy made with it.
 CREATE TABLE IF NOT EXISTS model_usage (
-    id INTEGER PRIMARY KEY REFERENCES model_calls, model TEXT NOT NULL,
+    id INTEGER PRIMARY KEY, model TEXT NOT NULL,
     prompt INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL
 );
 

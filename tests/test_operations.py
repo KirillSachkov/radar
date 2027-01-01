@@ -215,6 +215,7 @@ class Operations(unittest.TestCase):
 
     def test_restore_separate_database_replays_later_erasure_revoke_and_delivery(self):
         from radar.api import API
+        from radar.models import Models
 
         options = ["--config", "examples/service.json"]
         self.cli("init", *options)
@@ -234,6 +235,10 @@ class Operations(unittest.TestCase):
             archive.erase("local", "a")
             with archive.db:
                 archive.db.execute("INSERT INTO bot_outages VALUES ('news',101,'github:atlas',?)", (AT,))
+                call = archive.db.execute("INSERT INTO model_calls(project,stage,mode,request,provider,amount,cost) "
+                                          "VALUES ('news','card','live','r','https://m.example',9,7)").lastrowid
+                archive.db.execute("INSERT INTO model_days VALUES (?,'2026-12-28')", (call,))
+                archive.db.execute("INSERT INTO model_usage VALUES (?,'m',100,60,5)", (call,))
             bot = Bot(archive, "news", 101, lambda *args: {"message_id": 45}, slots=["12:10"])
             bot.tick(at=AT)
             self.assertEqual(bot.status(at=AT)["delivery"], {"sent": 1})
@@ -245,6 +250,7 @@ class Operations(unittest.TestCase):
             self.assertEqual(len(archive.observations("news")), 1)
             self.assertEqual(archive.observations("tools"), [])
             self.assertEqual(archive.deletions(), [("local", "a")])
+            self.assertEqual([(row["model"], row["cost"], row["cached"]) for row in Models(archive).breakdown("2026-12-28")], [("m", 7, .6)])
             self.assertEqual(archive.db.execute("SELECT gap FROM bot_outages WHERE project='news'").fetchone()[0], AT)
             with self.assertRaises(PermissionError):
                 API(archive).call(token, "search_events", {"project": "news"})

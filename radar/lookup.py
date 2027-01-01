@@ -29,7 +29,7 @@ def search(db, project, recipient, words="", *, decisions=False, limit=10, messa
         evidence = job["change"]["evidence"]
         links = list(dict.fromkeys(u for u in [card.get("url"), *(e["source_url"] for e in evidence)] if u))
         title = card.get("title") or job["item"]["title"]
-        text = " ".join([title, job["item"]["text"], card.get("what", ""), card.get("why", ""),
+        text = " ".join([title, job["item"]["text"], card.get("what", ""), card.get("why", ""), *(m["text"] for m in card.get("more", [])),
                          *(e["title"] for e in evidence), *links]).casefold()
         if not all(word in text for word in terms):
             continue
@@ -37,7 +37,7 @@ def search(db, project, recipient, words="", *, decisions=False, limit=10, messa
                           sent=iso(row["attempted"]) if row["delivery"] == "sent" else None,
                           delivery=row["delivery"], status=job["status"], stage=job["stage"],
                           score=job.get("score"), reason=job.get("reason"),
-                          **{k: card[k] for k in ("what", "why", "try", "doubt", "angle") if card.get(k)}))
+                          **{k: card[k] for k in ("what", "more", "why", "try", "doubt", "angle") if card.get(k)}))
         if len(found) >= limit:
             break
     return found

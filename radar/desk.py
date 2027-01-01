@@ -235,7 +235,13 @@ def judged(answer):
 
 
 def sifted(answer):
-    return isinstance(answer.get("items"), list)
+    """The chosen numbers, or None: a list of anything else must not close a hundred papers."""
+    found = answer.get("items")
+    if not isinstance(found, list):
+        return None
+    found = [row.get("n") if isinstance(row, dict) else row for row in found]
+    found = [int(n) if isinstance(n, str) and n.strip().isdecimal() else n for n in found]
+    return found if all(type(n) is int and 0 < n <= PAPERS for n in found) else None
 
 
 def edited(answer):
@@ -285,7 +291,7 @@ def paper(job):
 
 def pressing(job):
     """The first reading already calls it loud. Such a record neither waits nor depends on the money left."""
-    return (job.get("score") or 0) >= LOUDEST
+    return (job.get("score") or 0) >= LOUDEST or bool(job.get("raised"))
 
 
 def posted(link):
@@ -441,11 +447,13 @@ class Desk:
                         (job["status"], job["at"].rstrip("Z"), encode(job), job["assessment_id"]))
 
     def taste(self, at, jobs):
-        """The profile, the latest marks and the older ones about something similar: every mark counts, but they do not
-        all fit into every question. A mark on the card is a stronger word than the profile."""
-        text = "\n\n" + self.interests.strip()
+        """The profile with the latest marks, and the older ones about something similar: every mark counts, but they do
+        not all fit into every question. A mark on the card is a stronger word than the profile.
+
+        The similar ones differ from question to question, so they go to the end, past what the provider has in its cache."""
+        text, similar = "\n\n" + self.interests.strip(), ""
         if not self.feedback.learning(self.project, self.user, at=at):
-            return text
+            return text, similar
         names = dict(like="интересно", write="напишет пост", save="сохранил", miss="мимо",
                      known="уже знал", repeat="повтор", late="старое")
         marks, texts = [], []
@@ -457,11 +465,13 @@ class Desk:
                 texts.append(" ".join([job["change"]["summary"], *(e["title"] for e in job["change"]["evidence"])]))
         old = len(marks) - LATEST
         shown = alike(jobs, texts[:old], ALIKE) if old > 0 else ()
-        shown_marks = [mark for n, mark in enumerate(marks, 1) if n > old or n in shown]
-        if shown_marks:
-            text += ("\n\nОтметки читателя, последние и о похожем, они важнее описания:\n"
-                     + "\n".join(f'm{n}. {mark["mark"]}: {mark["title"]}' for n, mark in enumerate(shown_marks, 1)))
-        return text
+        def told(chosen):
+            return "\n".join(f'm{place}. {marks[n-1]["mark"]}: {marks[n-1]["title"]}' for place, n in enumerate(chosen, 1))
+        if marks:
+            text += "\n\nПоследние отметки читателя, они важнее описания:\n" + told(range(max(0, old) + 1, len(marks) + 1))
+        if shown:
+            similar = "\n\nПрежние отметки читателя о похожем, они тоже важнее описания:\n" + told(sorted(shown))
+        return text, similar
 
     def _ask(self, models, stage, useful, system, prompt, jobs, at, calls, context="", taste=True, extra_versions=(),
              urgent=False):
@@ -471,8 +481,8 @@ class Desk:
         versions = [j["version_id"] for j in jobs] + list(extra_versions)
         if stage in ("choice", "card"):
             prompt = self.authored(at, versions) + prompt       # what changes rarely goes first, for the cache of the provider
-        reply = models.complete(self.project, versions, instruction=system + (self.taste(at, jobs) if taste else ""),
-                                user_prompt=prompt, stage=stage, at=at, profile="desk", context=f"{context}:{held}",
+        profile, similar = self.taste(at, jobs) if taste else ("", "")
+        reply = models.complete(self.project, versions, instruction=system + profile, user_prompt=prompt + similar, stage=stage, at=at, profile="desk", context=f"{context}:{held}",
                                 urgent=urgent)
         value = reply.pop("value", "")
         calls.append(dict(reply, stage=stage))
@@ -625,10 +635,10 @@ class Desk:
         for start in range(0, len(fresh), PAPERS):
             batch = fresh[start:start+PAPERS]
             prompt = "\n".join(f'{n}. {job["item"]["title"]}' for n, job in enumerate(batch, 1))
-            answer = self._ask(self.reader, "sift", sifted, SIFT, prompt, batch, at, [])
+            answer = self._ask(self.reader, "sift", lambda a: sifted(a) is not None, SIFT, prompt, batch, at, [])
             if not answer:
                 raise Paused("invalid")
-            picked = {n for n in answer["items"] if type(n) is int and 0 < n <= len(batch)}
+            picked = {n for n in sifted(answer) if 0 < n <= len(batch)}
             self._judge([dict(job, score=0, reason="По заголовку – рядовая статья arXiv") for n, job in enumerate(batch, 1) if n not in picked], at)
             chosen += [dict(job, sifted=True) for n, job in enumerate(batch, 1) if n in picked]
         return chosen
@@ -762,7 +772,7 @@ class Desk:
                 if len(found[n]["new"]) < 5:
                     found[n]["new"] = ""        # "null", "нет" and "–" are no news
         self.match(found, jobs, past, at, calls)
-        stories, repeats, left, more = {}, {}, {}, {}
+        stories, repeats, left, more, firm = {}, {}, {}, {}, []
         for n, row in found.items():
             job, before = jobs[n-1], row["card"]
             key = job["assessment_id"]
@@ -788,6 +798,8 @@ class Desk:
                 repeats[key] = past[row["card"]-1]["assessment_id"]
                 if row["do"] == "more" and row["new"]:
                     more[key] = row["new"]
+                    if row.get("firm"):
+                        firm.append(key)
             elif row["do"] == "skip":
                 left[key] = said(row.get("why"), 200) or "Недостаточно важно"
         for n, row in found.items():
@@ -806,7 +818,7 @@ class Desk:
             elif lead in left:
                 left[key] = left[lead]
         return dict(stories=sorted(stories.values(), key=lambda story: (LEVELS.index(story["level"]), -story["score"])),
-                    repeats=repeats, left=left, more=more)
+                    repeats=repeats, left=left, more=more, firm=firm)
 
     def match(self, found, jobs, past, at, calls):
         """A second look at the decisions that depend on a card: a small question about a record and its nearest cards.
@@ -824,13 +836,15 @@ class Desk:
             order = [m for m in sorted(range(1, len(past) + 1), key=lambda m: -weights[m-1]) if weights[m-1]][:3]
             best = weights[order[0]-1] if order else 0
             card = row["card"]
-            if row["do"] in ("same", "more") and job.get("apart"):
-                # Checked already: no card tells this story.
-                row.update(do="send", card=None, score=job["score"], title=row.get("fact"))
+            if row["do"] in ("same", "more") and job.get("apart") and (not card or moment(past[card-1]["at"]) < moment(job["apart"])):
+                # Checked already: no card of that time tells this story.
+                row.update(do="send", card=None, **self.own_story(job, row))
                 continue
             if row["do"] in ("same", "more"):
                 # The card of a repeat must be about the same thing: named alike, or the nearest and near enough.
-                doubt = not card or not self.named(view, job, past[card-1]) and not weights[card-1] >= max(best, KIN * own, .1)
+                # A strong one may hide the release after the announcement, so the editor alone does not close it.
+                late = card and (job["score"] or 0) >= PRESSING and moment(at) - moment(past[card-1]["at"]) > JOIN
+                doubt = not card or late or not self.named(view, job, past[card-1]) and not weights[card-1] >= max(best, KIN * own, .1)
             elif row["do"] == "send":
                 close = [m for m in order if m in recent and (weights[m-1] >= KIN * own or self.named(view, job, past[m-1]))]
                 doubt = card or close       # a continuation is the easiest disguise of a repeat
@@ -857,19 +871,36 @@ class Desk:
             card, rel, new = number(verdict.get("card"), past), verdict.get("rel"), said(verdict.get("new"), 300)
             if rel == "other" or card not in shown:
                 if row["do"] in ("same", "more"):
-                    job["apart"], row["do"] = True, None        # it repeats nothing, so it is weighed once more as news
+                    job["apart"], row["do"] = utc(at), None     # it repeats nothing, so it is weighed once more as news
+                    job.pop("lost", None)
                 row["card"] = None
-            elif rel == "event" and (age := moment(at) - moment(past[card-1]["at"])) <= JOIN and (verdict.get("when") != "after" or age <= BURST):
-                # Another side of what has just been told. It belongs to the same message.
-                row.update(do="more", card=card, new=new)
             elif rel == "event" and len(new) >= 5:
-                row.update(do="send", card=card, new=new)
-                row.setdefault("score", job["score"])
+                age = moment(at) - moment(past[card-1]["at"])
+                if (age <= BURST or age <= JOIN and verdict.get("when") == "before") and self.room(past[card-1], at):
+                    # Another side of what has just been told. It belongs to the same message.
+                    row.update(do="more", card=card, new=new, firm=True)
+                else:
+                    if row["do"] != "send":
+                        # The editor weighed a repeat. A change of a known story has passed the bar with this answer.
+                        row.update(self.own_story(job, row, new), score=max(job["score"] or 0, PRESSING))
+                    row.update(do="send", card=card, new=new)
             elif rel in ("same", "more"):
                 row.update(do=rel, card=card, new=new if rel == "more" else "")
+            elif row["do"] in ("same", "more"):
+                row["do"] = None        # half an answer proves nothing
         for n in doubts:
             if found[n]["do"] in ("same", "more"):
                 found[n].update(do=None)        # without an answer a doubtful link is not taken: the record is asked about again
+
+    @staticmethod
+    def own_story(job, row, title=""):
+        """What a story needs when the editor has taken its record for a repeat."""
+        return dict(score=job["score"], level="strong" if pressing(job) else "news", title=title or row.get("fact"), why=job.get("reason"))
+
+    @staticmethod
+    def room(old, at):
+        """Whether the message of a sent card still takes details."""
+        return moment(at) - moment(old["at"]) <= JOIN and len(old["card"].get("more", [])) < DETAILS
 
     @staticmethod
     def named(view, job, card):
@@ -962,7 +993,8 @@ class Desk:
                     f'{n}. {r["date"]} {r["text"]}' for n, r in enumerate(reports, 1))
             versions = [r["version_id"] for r in reports if "version_id" in r]
             answer = self._ask(self.editor, "card", valid, system, prompt, [job for job, _ in pages], at, calls,
-                               story["main"][:16], extra_versions=versions, urgent=story.get("level") in RINGS)
+                               story["main"][:16], extra_versions=versions,
+                               urgent=story.get("level") in RINGS or any(map(pressing, members)))
             if not answer:
                 raise Paused("invalid")
             if is_article:
@@ -978,11 +1010,17 @@ class Desk:
         before = story.get("before")
         if before or known:
             # The pages must show the new fact too: the editor saw only a headline and a short text.
-            if len(said(answer.get("fresh"), 300)) < 5 or story["score"] < PRESSING:
+            fresh = said(answer.get("fresh"), 300)
+            if len(fresh) < 5:
+                return dict(drop="repeat", before=known or before)
+            old = next((job for job in past if job["assessment_id"] == known), None)
+            if not before and old and moment(at) - moment(old["at"]) <= BURST and self.room(old, at):
+                return dict(drop="repeat", before=known, more=fresh)
+            if story["score"] < PRESSING:
                 return dict(drop="repeat", before=known or before)
             before = before or known
         dates = story["draft"].get("dates", [])
-        seen = began(members[0])
+        seen = min(map(began, members), key=moment)
         if is_article:
             result = {}
             check = freshness.verdict(answer, [], at, True)
@@ -1033,10 +1071,10 @@ class Desk:
     # Money of the day
 
     def scarce(self):
-        """Only the money kept for urgent news is left."""
+        """Only the money kept for urgent news is left, or about to be: a reserve for one call is up to a tenth of it."""
         keep = min((route.keep for route in self.editor.text), default=0) if self.editor else 0
         left = self.editor.today()["left"] if keep else None
-        return left is not None and left <= keep
+        return left is not None and left <= keep * 1.2
 
     def pace(self, at):
         """How many times longer ordinary news waits. Above 1 when more is spent than the clock allows."""
@@ -1075,12 +1113,12 @@ class Desk:
         slot = row[0] if row else "stream:" + utc(at)
         if not row:
             waiting = sorted(self.ready(at), key=lambda job: (job.get("weighed", 0), -(job["score"] or 0)))
+            if self.scarce():
+                waiting = [job for job in waiting if pressing(job)]
             # After useless answers about a group its candidates are weighed one by one. The one that fails when others
             # do not is asked about again only after a useful answer, so it neither holds them up nor costs much.
             waiting = ([job for job in waiting if job.get("weighed", 0) < GROUP][:ROUND]
                        or [job for job in waiting if self.sure or not job.get("strikes")][:1])
-            if self.scarce():
-                waiting = [job for job in waiting if pressing(job)]
             if not waiting or self.slot(slot) or not self.due(waiting, at):
                 return None
             with self.db:
@@ -1126,12 +1164,14 @@ class Desk:
                         raise Paused("attempts")
                     cards[story["main"]] = self.write(story, members, opened, past, at, calls, lambda: self._keep(slot, progress))
                 except Paused as stop:
+                    if str(stop) == "budget":
+                        continue        # no fault of the story: it stays a candidate, and the round does not hold the urgent ones
                     if state["attempts"] < ATTEMPTS:
                         failed.append(stop)
                         story["tries"] = story.get("tries", 0) + 1
                         continue
                     silent += 1
-                    fallback = freshness.verdict(story, [], at, story.get("level") in RINGS, began(members[0]))
+                    fallback = freshness.verdict(story, [], at, story.get("level") in RINGS, min(map(began, members), key=moment))
                     if story.get("article"):
                         cards[story["main"]] = dict(drop="insufficient")
                     elif (story.get("reports", True) or fallback.get("drop")
@@ -1177,18 +1217,23 @@ class Desk:
         self._keep(slot, progress, "failed")
         return 0
 
-    def _add(self, job, before, text, at):
-        """A detail of a story goes into its card while the card is fresh. The chat shows it without a new message."""
+    def _add(self, job, before, text, at, firm=False):
+        """A detail of a story goes into its card while the card is fresh. The chat shows it without a new message.
+
+        `firm` is a new event that came too soon for a message of its own. Returns False when it must not be lost
+        and there is no room for it."""
         old = self.store.get(self.project, before)
-        if not old or old["status"] != "selected" or moment(at) - moment(old["at"]) > JOIN:
-            return
-        card = old["card"]
-        more, fresh = card.setdefault("more", []), words(text)
-        if len(more) >= DETAILS or not fresh or len(fresh & words(" ".join([card["title"], card["what"], *(m["text"] for m in more)]))) > .7 * len(fresh):
-            return
-        more.append(dict(at=at, text=text, url=job["source_url"]))
+        if not old or old["status"] != "selected" or not self.room(old, at):
+            return not firm
+        card, fresh = old["card"], words(text)
+        known = words(" ".join([card["title"], card["what"], *(m["text"] for m in card.get("more", []))]))
+        # «Закрыла доступ» and «вернула доступ» differ in one word, so a new event is not judged by its words.
+        if fresh <= known or not firm and len(fresh & known) > .7 * len(fresh):
+            return True
+        card.setdefault("more", []).append(dict(at=at, text=text, url=job["source_url"]))
         self._finish(old)
         self.store.depend(old, [job["version_id"]])
+        return True
 
     def _decide(self, slot, progress, jobs, at):
         """Close what the editor did not take, in one transaction with the choice itself."""
@@ -1198,8 +1243,9 @@ class Desk:
             self.db.execute("BEGIN IMMEDIATE")
             for key, job in jobs.items():
                 if key in choice["repeats"]:
-                    if detail := choice.get("more", {}).get(key):
-                        self._add(job, choice["repeats"][key], detail, at)
+                    detail = choice.get("more", {}).get(key)
+                    if detail and not self._add(job, choice["repeats"][key], detail, at, key in choice.get("firm", [])):
+                        continue        # others took the room in this very round: the next one sends it
                     self._repeat(job, choice["repeats"][key])
                 elif key in choice["left"]:
                     self._finish(job, status="rejected", stage="choice", reason=choice["left"][key])
@@ -1227,6 +1273,8 @@ class Desk:
             if drop := card.get("drop"):
                 for one in [job, *also]:
                     if drop == "repeat":
+                        if one is job and card.get("more"):
+                            self._add(one, card["before"], card["more"], at, True)
                         self._repeat(one, card["before"])
                     elif drop == "unknown":
                         retry = not one.get("check_after")
