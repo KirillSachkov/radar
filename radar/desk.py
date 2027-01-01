@@ -234,14 +234,15 @@ def judged(answer):
     return any("n" in row for row in rows(answer, "items"))
 
 
-def sifted(answer):
-    """The chosen numbers, or None: a list of anything else must not close a hundred papers."""
+def sifted(answer, size):
+    """The chosen numbers, or None: a list without a single right number must not close a hundred papers."""
     found = answer.get("items")
     if not isinstance(found, list):
         return None
     found = [row.get("n") if isinstance(row, dict) else row for row in found]
     found = [int(n) if isinstance(n, str) and n.strip().isdecimal() else n for n in found]
-    return found if all(type(n) is int and 0 < n <= PAPERS for n in found) else None
+    right = [n for n in found if type(n) is int and 0 < n <= size]
+    return right if right or not found else None
 
 
 def edited(answer):
@@ -635,10 +636,10 @@ class Desk:
         for start in range(0, len(fresh), PAPERS):
             batch = fresh[start:start+PAPERS]
             prompt = "\n".join(f'{n}. {job["item"]["title"]}' for n, job in enumerate(batch, 1))
-            answer = self._ask(self.reader, "sift", lambda a: sifted(a) is not None, SIFT, prompt, batch, at, [])
+            answer = self._ask(self.reader, "sift", lambda a: sifted(a, len(batch)) is not None, SIFT, prompt, batch, at, [])
             if not answer:
                 raise Paused("invalid")
-            picked = {n for n in sifted(answer) if 0 < n <= len(batch)}
+            picked = set(sifted(answer, len(batch)))
             self._judge([dict(job, score=0, reason="По заголовку – рядовая статья arXiv") for n, job in enumerate(batch, 1) if n not in picked], at)
             chosen += [dict(job, sifted=True) for n, job in enumerate(batch, 1) if n in picked]
         return chosen
@@ -842,8 +843,8 @@ class Desk:
                 continue
             if row["do"] in ("same", "more"):
                 # The card of a repeat must be about the same thing: named alike, or the nearest and near enough.
-                # A strong one may hide the release after the announcement, so the editor alone does not close it.
-                late = card and (job["score"] or 0) >= PRESSING and moment(at) - moment(past[card-1]["at"]) > JOIN
+                # After hours it may be the release after the announcement, so the editor alone does not close it.
+                late = card and moment(at) - moment(past[card-1]["at"]) > JOIN
                 doubt = not card or late or not self.named(view, job, past[card-1]) and not weights[card-1] >= max(best, KIN * own, .1)
             elif row["do"] == "send":
                 close = [m for m in order if m in recent and (weights[m-1] >= KIN * own or self.named(view, job, past[m-1]))]
@@ -876,7 +877,10 @@ class Desk:
                 row["card"] = None
             elif rel == "event" and len(new) >= 5:
                 age = moment(at) - moment(past[card-1]["at"])
-                if (age <= BURST or age <= JOIN and verdict.get("when") == "before") and self.room(past[card-1], at):
+                early = age <= JOIN and verdict.get("when") == "before"
+                if early and not self.room(past[card-1], at):
+                    row.update(do="same", card=card, new="")        # older than the card, and the card is full
+                elif early or age <= BURST and self.room(past[card-1], at):
                     # Another side of what has just been told. It belongs to the same message.
                     row.update(do="more", card=card, new=new, firm=True)
                 else:
@@ -886,11 +890,19 @@ class Desk:
                     row.update(do="send", card=card, new=new)
             elif rel in ("same", "more"):
                 row.update(do=rel, card=card, new=new if rel == "more" else "")
-            elif row["do"] in ("same", "more"):
-                row["do"] = None        # half an answer proves nothing
+            else:
+                self.unproven(job, row)     # half an answer proves nothing
         for n in doubts:
-            if found[n]["do"] in ("same", "more"):
-                found[n].update(do=None)        # without an answer a doubtful link is not taken: the record is asked about again
+            self.unproven(jobs[n-1], found[n])
+
+    def unproven(self, job, row):
+        """A doubtful repeat without a clear second look is asked about once more, and then it is news of its own.
+
+        The same question may get the same empty answer, and the pages of the card still tell a repeat."""
+        if row["do"] in ("same", "more"):
+            row.update(dict(do="send", card=None, **self.own_story(job, row)) if job.get("unproven") else dict(do=None))
+            job["unproven"] = True
+            job.pop("lost", None)
 
     @staticmethod
     def own_story(job, row, title=""):
@@ -1065,8 +1077,8 @@ class Desk:
                     **({"try": text["try"]} if text["try"] and story.get("kind") == "tools" else {}))
 
     def ready(self, at):
-        return [job for job in self.since(at, status="pending")
-                if not job.get("check_after") or moment(job["check_after"]) <= moment(at)]
+        return [job for job in self.since(at, status="pending") if job.get("unpaid") != str(freshness.day(at))
+                and (not job.get("check_after") or moment(job["check_after"]) <= moment(at))]
 
     # Money of the day
 
@@ -1165,7 +1177,12 @@ class Desk:
                     cards[story["main"]] = self.write(story, members, opened, past, at, calls, lambda: self._keep(slot, progress))
                 except Paused as stop:
                     if str(stop) == "budget":
-                        continue        # no fault of the story: it stays a candidate, and the round does not hold the urgent ones
+                        # No fault of the story. It waits for the money of the next day: weighed again at once, it would
+                        # eat the reserve with the same question. The round goes on and does not hold the urgent ones.
+                        with self.db:
+                            for job in [jobs[key] for key in [story["main"], *story["also"]] if key in jobs]:
+                                self._finish(job, unpaid=str(freshness.day(now)))
+                        continue
                     if state["attempts"] < ATTEMPTS:
                         failed.append(stop)
                         story["tries"] = story.get("tries", 0) + 1

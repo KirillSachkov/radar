@@ -62,6 +62,8 @@ class StoryTests(Stand):
         self.tick(at("12:02"))
         job, = [job for job in self.desk.since(self.now) if "SpaceX" in job["item"]["title"]]
         self.assertEqual(job["status"], "pending")
+        self.tick(at("12:03"))
+        self.assertEqual(len(self.wire.cards()), 2)
 
     def test_a_fact_from_a_later_card_of_the_story_is_no_continuation_of_the_first(self):
         """«Google says hacker stole code» came again: it was compared with the first card, not with the second."""
@@ -172,15 +174,40 @@ class StoryTests(Stand):
         old["card"]["more"] = [dict(at=at("08:05"), text=f"Деталь {n}", url="https://a.example") for n in range(3)]
         with self.archive.db:
             self.desk._finish(old)
+        self.again("08:10", "It lasted a year", rel="event", when="before", new="Копирование продолжалось больше года")
+        self.assertEqual(len(self.wire.cards()), 1)     # what had happened before the card is no new event
         self.again("08:20", "Access restored", rel="event", new="Anthropic вернула SpaceX доступ к Claude")
         self.assertEqual(len(self.wire.cards()), 2)
+
+    def test_events_that_find_no_room_in_one_round_come_in_the_next(self):
+        self.told("08:00", "Anthropic закрыла SpaceX доступ к Claude")
+        code, = codes(self.desk.sent(self.now))
+        facts = ["Доступ вернули", "Маск ответил", "Подан иск", "Штраф назначен", "Договор подписан"]
+        self.model.decide = lambda items, lines: [dict(sends()(items, lines)[n], card=code, new=title) for n, (_, title) in enumerate(lines)]
+        self.model.verdict = dict(rel="event", card=code, when="after", new=None)
+        answer = self.model.__call__
+        def called(route, body):        # the second look gives every record a fact of its own
+            data = answer(route, body)
+            message = data["choices"][0]["message"]
+            if "сверяешь новые записи" in body["messages"][0]["content"]:
+                titles = dict(re.findall(r"^(\d+)\. \[.*?\] (.*)$", body["messages"][1]["content"], re.M))
+                message["content"] = json.dumps(dict(items=[dict(row, new=titles[str(row["n"])]) for row in json.loads(message["content"])["items"]]))
+            return data
+        self.models.transport = called
+        self.model.events = {fact: dict(s=9, e=f"event-{n}") for n, fact in enumerate(facts)}
+        self.feed("feed:b", at("08:10"), *facts)
+        for minute in (12, 13, 14):
+            self.tick(at(f"08:{minute}"))
+        told = self.edits()[-1] + "".join(card["text"] for card in self.wire.cards()[1:])
+        self.assertEqual([fact in told for fact in facts], [True] * 5)
+        self.assertEqual(len(self.wire.cards()), 3)
 
     def test_the_second_look_finds_the_release_the_editor_took_for_the_announcement(self):
         """Grok 5 was announced in the evening and released at midnight. Labels and words of the two are alike."""
         self.told("08:00", "Маск анонсировал Grok 5")
-        for score, when, came in ((7, "13:00", 1), (8, "14:00", 2)):
-            self.again(when, "Grok 5 beta is out " + when, score=score, label="grok-5", rel="event", new="Grok 5 доступен")
-            self.assertEqual(len(self.wire.cards()), came)
+        self.again("13:00", "Grok 5 beta is out", score=7, label="grok-5", rel="event", new="Grok 5 доступен")
+        self.tick(at("13:16"))      # a likely repeat waits for a quarter of an hour
+        self.assertEqual(len(self.wire.cards()), 2)
 
     def test_a_confirmed_event_needs_no_higher_mark_than_the_first_reading_gives(self):
         """The first reading gives a turn of a known story 7, the bar of a continuation is 8."""
@@ -214,8 +241,8 @@ class StoryTests(Stand):
                 self.setUp()
                 self.told("08:00", "Codex Cloud получил новые лимиты")
                 self.again("12:00", "SpaceX covertly used Claude", **verdict)
-                job, = [job for job in self.desk.since(self.now) if "SpaceX" in job["item"]["title"]]
-                self.assertNotEqual(job["stage"], "repeat")
+                # Asked once more with the same empty answer, it is news of its own: a loud story is not lost.
+                self.assertEqual(len(self.wire.cards()), 2)
 
     def test_a_silent_second_look_does_not_use_up_the_chance_of_a_refuted_repeat(self):
         self.told("08:00", "Codex Cloud получил новые лимиты")
@@ -387,6 +414,12 @@ class PaceTests(Stand):
             self.tick(at(f"20:{minute}"))
         self.assertEqual(["Atlas" in card["text"] for card in self.wire.cards()], [True])
 
+    def test_ordinary_news_stops_before_one_call_could_touch_the_reserve(self):
+        self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
+        for spent, scarce in ((87, False), (89, True)):
+            self.spend(spent)
+            self.assertEqual(self.desk.scarce(), scarce)
+
     def test_a_story_loud_in_channels_is_urgent_for_the_money(self):
         self.assertEqual([desk.pressing(job) for job in (dict(score=8), dict(score=9), dict(score=7, raised=3), dict(score=None))],
                          [False, True, True, False])
@@ -407,13 +440,14 @@ class PaceTests(Stand):
         for minute in range(6, 50, 2):
             self.tick(at(f"20:{minute:02}"))
         self.assertEqual(self.wire.cards(), [])
+        self.assertEqual(self.questions(), 1)       # the same choice is not paid for again and again
         self.models.complete = whole
         self.tick(at("00:05", 30))
         self.assertEqual(len(self.wire.cards()), 1)
 
     def test_a_strange_list_does_not_close_a_hundred_papers(self):
-        self.assertEqual([desk.sifted(dict(items=items)) for items in ([], [2, 5], ["2"], [dict(n=2)], ["первая"], "2", [None], [900])],
-                         [[], [2, 5], [2], [2], None, None, None, None])
+        self.assertEqual([desk.sifted(dict(items=items), 5) for items in ([], [2, 5], ["2"], [dict(n=2)], ["первая"], "2", [None], [6], [1, 6])],
+                         [[], [2, 5], [2], [2], None, None, None, None, [1]])
 
     def test_arxiv_is_read_by_titles_once_and_only_the_chosen_get_a_full_reading(self):
         """922 of 3281 publications of a day were papers, half of them twice."""
