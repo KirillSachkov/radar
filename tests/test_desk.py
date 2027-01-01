@@ -102,6 +102,8 @@ class Model:
             title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
             answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", links=[1], **{"try": "Запусти пример."})
             answer.update(event=re.search(r"Сегодня по Москве (\d{4}-\d\d-\d\d)", user)[1], earlier=0, basis="Анонс автора")
+            if going := re.search(r"Продолжение истории, новый факт: (.*)", user):
+                answer.update(known=past[0][0] if past else None, fresh=going[1])
             answer.update(self.page)
             if "known" in answer:
                 answer["known"] = self.card(answer["known"], past)
