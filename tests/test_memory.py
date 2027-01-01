@@ -41,7 +41,7 @@ class MemoryTests(Stand):
         self.feed("feed:a", at("08:00"), "Atlas 2 is out")
         self.tick(at("08:02"))
         self.assertEqual(self.wire.calls, [])
-        self.assertIn("p1. 2026-12-20 Вышел Atlas 2 — Стало дешевле.", self.model.prompts[-1][2])
+        self.assertRegex(self.model.prompts[-1][2], r"\([a-z]{4}\) 20\.12 \d\d:\d\d Вышел Atlas 2 — Стало дешевле\.")
         self.assertEqual(self.desk.since(at("08:03"), status="rejected")[0]["stage"], "repeat")
         # The same publication from the same feed: the address tells, when the editor took it for a new story.
         self.model.story = dict(score=9)

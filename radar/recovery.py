@@ -39,7 +39,7 @@ def replay(archive, latest):
             db.execute("DELETE FROM api_clients")
         # These ledgers contain no publication bodies. Keep paid reservations and send keys,
         # even when the publication itself postdates the restored snapshot.
-        logs = ("model_limits", "model_calls", "model_days", "model_profile_calls", "model_delay", "model_slots", "desk_slots",
+        logs = ("model_limits", "model_calls", "model_days", "model_usage", "model_profile_calls", "model_delay", "model_slots", "desk_slots",
                 "output_log", "output_claims", "output_readers", "bot_settings", "bot_delivery", "bot_replies")
         for table in reversed(logs):
             db.execute(f"DELETE FROM main.{table}")

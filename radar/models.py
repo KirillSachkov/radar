@@ -30,7 +30,7 @@ class Route:
     delay: float = 0
     dimensions: int = 0
     options: dict = field(default_factory=dict)
-    keep: int = 0       # money of the day this route leaves for the cheaper ones after it
+    keep: int = 0       # money of the day this route leaves for urgent calls
 
     def __post_init__(self):
         parts = urlsplit(self.url)
@@ -109,6 +109,14 @@ def metering(data, route):
     if type(charged) in (int, float) and math.isfinite(charged) and charged >= 0:
         return math.ceil(charged * 1e6), total
     return prompt*route.input_price + output*(route.output_price or 0), total
+
+
+def counted(data):
+    """Tokens of the request, how many of them came from the cache of the provider, and tokens of the answer."""
+    usage = data["usage"]
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    return usage["prompt_tokens"], cached if type(cached) is int and 0 <= cached <= usage["prompt_tokens"] else 0, usage.get("completion_tokens") or 0
 
 
 def answer(data, route):
@@ -200,7 +208,7 @@ class Models:
         return rows
 
     def complete(self, project, version_ids, *, instruction, stage, at, profile="", mode="live",
-                 context="", user_prompt=None, temperature=None, budget=None):
+                 context="", user_prompt=None, temperature=None, budget=None, urgent=False):
         versions = list(dict.fromkeys(version_ids))
         rows = self._inputs(project, versions, at)
         if not rows:
@@ -216,7 +224,7 @@ class Models:
             if setting is not None:
                 body["temperature"] = setting
             return body
-        return self._run(project, rows, at, stage, mode, request, self.text, payload, profile, budget)
+        return self._run(project, rows, at, stage, mode, request, self.text, payload, profile, budget, urgent)
 
     def embed(self, project, version_id, *, at, mode="live"):
         rows = self._inputs(project, [version_id], at)
@@ -229,7 +237,7 @@ class Models:
         return self._run(project, rows, at, "embedding", mode, request, self.vectors,
                          lambda route: vector_body(route, text))
 
-    def _run(self, project, rows, at, stage, mode, request, routes, payload, profile="", budget=None):
+    def _run(self, project, rows, at, stage, mode, request, routes, payload, profile="", budget=None, urgent=False):
         last = {"status": "denied" if routes else "disabled"}
         allowed = []
         for route in routes:
@@ -255,7 +263,7 @@ class Models:
                                         [(key, project, r["source"], r["id"]) for r in rows])
                     return self._result(route, key, json.loads(hit[0]), True)
                 ticket = self._reserve(project, route.url, stage, mode, route.ceiling(body), request,
-                                       route, profile, budget)
+                                       route, profile, budget, urgent)
                 if ticket["status"] == "unknown":
                     return ticket
                 if ticket["status"] != "reserved":
@@ -275,11 +283,12 @@ class Models:
                 "value": value, "cached": cached, "key": key}
 
     def _attempt(self, route, body, call_id, key):
-        value = None
+        value = used = None
         delay = 0
         try:
             data = self.transport(route, body)
             cost, tokens = metering(data, route)
+            used = counted(data)
             status = "invalid"
             try:
                 value = answer(data, route)
@@ -296,6 +305,8 @@ class Models:
                 self._delay(route, delay)
             if cost is not None:
                 self._settle(call_id, cost, tokens)
+            if used:
+                self.db.execute("INSERT INTO model_usage VALUES (?,?,?,?,?)", (call_id, route.model, *used))
             if value is not None:
                 if not self.db.execute("UPDATE model_cache SET value=? WHERE key=?",
                                        (encode(value), key)).rowcount:
@@ -347,6 +358,14 @@ class Models:
         spent = sum(stages.values())
         return dict(stages=stages, spent=spent, limit=row and row[0], left=row and row[0]-spent)
 
+    def breakdown(self, day=None):
+        """Money and tokens of a day by stage and model. `cached` is the share of the requests read from the cache."""
+        return [dict(row) for row in self.db.execute("""
+            SELECT c.stage,coalesce(u.model,'') AS model,count(*) AS calls,sum(coalesce(c.cost,c.amount)) AS cost,
+                round(1.0*sum(u.cached)/max(1,sum(u.prompt)),2) AS cached
+            FROM model_calls c JOIN model_days d USING(id) LEFT JOIN model_usage u USING(id)
+            WHERE d.day=? GROUP BY c.stage,u.model ORDER BY cost DESC""", (day or self._day(),))]
+
     def reserve(self, project, source, *, provider, stage, mode, amount, request_id):
         """For fixed-price source processors. Only a 'reserved' result permits one call."""
         with self.db:
@@ -357,7 +376,7 @@ class Models:
                 return {"status": "denied"}
             return self._reserve(project, provider, stage, mode, amount, digest([source, stage, request_id]))
 
-    def _reserve(self, project, provider, stage, mode, amount, request, route=None, profile="", budget=None):
+    def _reserve(self, project, provider, stage, mode, amount, request, route=None, profile="", budget=None, urgent=False):
         pending = self.db.execute("""
             SELECT id FROM model_calls WHERE project=? AND request=? AND cost IS NULL""",
             (project, request)).fetchone()
@@ -386,7 +405,7 @@ class Models:
             (*scopes, amount)).fetchone()[0]
         if count != 2:
             return {"status": "budget"}
-        if (left := self.today()["left"]) is not None and left < amount + (route.keep if route else 0):
+        if (left := self.today()["left"]) is not None and left < amount + (route.keep if route and not urgent else 0):
             return {"status": "budget"}
         self.db.execute("UPDATE model_limits SET used=used+? WHERE scope IN (?,?)", (amount, *scopes))
         call = self.db.execute("""

@@ -187,7 +187,7 @@ def status(archive, path):
                               delivery=counts("bot_delivery", name))
         if "desk_slots" in tables and (row := db.execute("SELECT recipient FROM bot_recipients WHERE project=?", (name,)).fetchone()):
             projects[name]["delays"] = Reader(archive, name, row[0], None).delays(iso(time.time()))
-    return dict(today=today, projects=projects, targets=Scheduler(archive).health(), horizon=selected()["commit"],
+    return dict(today=dict(today, models=models.breakdown()), projects=projects, targets=Scheduler(archive).health(), horizon=selected()["commit"],
                 free_bytes=shutil.disk_usage(path.parent).free, schema=db.execute("PRAGMA user_version").fetchone()[0],
                 quarantine=db.execute("SELECT count(*) FROM quarantine").fetchone()[0])
 
@@ -200,7 +200,7 @@ def desk(archive, name, options, folder, **replace):
 
     return Desk(archive, name, options["recipient"], reader=models("reader"), editor=models("editor"),
                 interests=(folder / options["desk"]["interests"]).read_text(encoding="utf-8"),
-                **{"own": [source for source, entry in options.get("entries", {}).items() if entry.get("role") == "own"],
+                **{"plan": options["desk"].get("plan"), "own": [source for source, entry in options.get("entries", {}).items() if entry.get("role") == "own"],
                    "public": list(options.get("entries", {})), **replace})
 
 

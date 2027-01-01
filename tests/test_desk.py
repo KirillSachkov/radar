@@ -25,6 +25,12 @@ def at(clock, day=29):
     return datetime(2026, 12, day, hour, minute, tzinfo=MSK).isoformat()
 
 
+def sent_cards(prompt):
+    """Codes and titles of the sent cards of a question, oldest first."""
+    return list({code: (code, title) for code, title in re.findall(
+        r"^\(([a-z]{4,})\) (?:\d\d\.\d\d \d\d:\d\d(?:, прислана только что:)? )?(.*)$", prompt, re.M)}.values())
+
+
 class Model:
     """Scores by a word of the headline. The editor joins headlines about Atlas and knows an Atlas that was sent."""
     def __init__(self):
@@ -32,14 +38,21 @@ class Model:
         self.poison = {}                        # a word that makes every answer of a stage useless
         self.events = {}                        # the event a headline tells about, by a word of it
         self.story, self.page = {}, {}          # what the editor adds to a story and the writer to a card
+        self.verdict = {}                       # what the second look at a repeat or a continuation says instead
+        self.decide = None                      # replaces the decisions of the editor
+
+    @staticmethod
+    def card(name, past):
+        """The code of a card the test calls by its place: p1 is the first one sent."""
+        return past[int(name[1:]) - 1][0] if re.fullmatch(r"p\d+", str(name)) else name
 
     def stages(self):
         return [stage for stage, _, _ in self.prompts]
 
     def __call__(self, route, body):
         system, user = (m["content"] for m in body["messages"])
-        stage = "triage" if "поток новостей" in system else "choice" if "редактор личной" in system else (
-            "topics" if "размечаешь посты" in system else "card")
+        stage = next((stage for words, stage in (("поток новостей", "triage"), ("редактор личной", "choice"), ("размечаешь посты", "topics"),
+                                                 ("заголовки научных статей", "sift"), ("сверяешь новые записи", "check")) if words in system), "card")
         self.prompts.append((stage, system, user))
         self.routes.append((stage, route.model))
         if stage in self.garbage:
@@ -47,10 +60,12 @@ class Model:
                         usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
         if self.fail == stage:
             raise TimeoutError
-        if self.poison.get(stage, "–") in user.partition("\n\nУже приходило")[0]:
+        asked = user.rpartition("Записи:\n")[2] if stage == "choice" else user.partition("Материалы:")[2] if stage == "card" else user
+        if self.poison.get(stage, "–") in asked:
             return dict(choices=[dict(message=dict(content="Не могу помочь"), finish_reason="stop")],
                         usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
-        lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", user.partition("\n\nУже приходило")[0], re.M)
+        lines = re.findall(r"^(\d+)\. \[.*?\] (.*)$", asked, re.M)
+        past = sent_cards(user)
         if stage == "triage":
             answer = dict(items=[dict(n=int(n), s=9 if "Atlas" in t else 7 if "Beam" in t else 2, why="не его тема" if "Рецепт" in t else "по теме")
                                  | self.mark | next((e for word, e in self.events.items() if word in t), {}) for n, t in lines])
@@ -60,19 +75,36 @@ class Model:
         elif stage == "choice":
             atlas = [int(n) for n, t in lines if "Atlas" in t]
             beam = [int(n) for n, t in lines if "Beam" in t]
-            past = re.findall(r"^(p\d+)\. \S+ (.*)$", user, re.M)
-            known = next((p for p, title in past if "Atlas" in title), None)
+            known = next((code for code, title in past if "Atlas" in title), None)
             stories = [dict(main=n, also=[], kind="tool", score=7, title="Вышел Beam", why="пригодится") for n in beam]
             if atlas and (not known or self.story):
                 stories.insert(0, dict(dict(main=atlas[0], also=atlas[1:], kind="news", score=9,
                                             title="Вышел Atlas 2", why="касается работы",
                                             event=re.search(r"Сегодня (\d{4}-\d\d-\d\d)", system)[1], basis="Анонс автора"), **self.story))
-            answer = dict(stories=stories, repeats=[dict(n=n, sent=known) for n in atlas] if known and not self.story else [], left=[])
+            items = [dict(n=n, card=known, do="same") for n in atlas] if known and not self.story else []
+            for story in stories:
+                items.append(dict({k: v for k, v in story.items() if k not in ("main", "also", "sent", "fresh")}, n=story["main"], do="send",
+                                  card=self.card(story.get("sent"), past), new=story.get("fresh")))
+                items += [{"n": n, "do": "join", "with": story["main"]} for n in story["also"]]
+            answer = dict(items=self.decide(items, lines) if self.decide else items)
+        elif stage == "sift":
+            answer = dict(items=[int(n) for n, t in re.findall(r"^(\d+)\. (.*)$", user, re.M) if "Atlas" in t])
+        elif stage == "check":
+            # Each record stands over its own cards. Only Atlas is one story, and only a change of it is a new event.
+            items = []
+            for n, title, cards in re.findall(r"^(\d+)\. \[.*?\] (.*?)$(.*?)(?=^\d+\. \[|\Z)", user, re.M | re.S):
+                card = next((code for code, name in sent_cards(cards) if "Atlas" in name), None) if "Atlas" in title else None
+                fresh = self.story.get("fresh")
+                rel = "other" if not card or self.story and not self.story.get("sent") else "event" if fresh else "same"
+                items.append(dict(dict(n=int(n), card=card if rel != "other" else None, rel=rel, when="after", new=fresh), **self.verdict))
+            answer = dict(items=items)
         else:
             title = re.search(r"(?:Событие|Инструмент): (.*)", user)[1]
             answer = dict(title=title, what="Стало <вдвое> дешевле.", why="Можно попробовать сегодня.", links=[1], **{"try": "Запусти пример."})
             answer.update(event=re.search(r"Сегодня по Москве (\d{4}-\d\d-\d\d)", user)[1], earlier=0, basis="Анонс автора")
             answer.update(self.page)
+            if "known" in answer:
+                answer["known"] = self.card(answer["known"], past)
         return dict(choices=[dict(message=dict(content=json.dumps(answer, ensure_ascii=False)), finish_reason="stop")],
                     usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110, cost_rub=1.5))
 
@@ -235,7 +267,7 @@ class StreamTests(Stand):
         self.assertIn("Atlas", self.wire.cards()[1]["text"])
 
     def test_only_important_news_from_previous_days_and_no_old_continuation(self):
-        for hour, event, level, sent in [(8, "2026-12-28", "news", 0), (9, "2026-12-26", "strong", 1),
+        for hour, event, level, sent in [(8, "2026-12-27", "news", 0), (9, "2026-12-26", "strong", 1),
                                          (10, "2026-12-25", "urgent", 1), (11, "2026-12-29", "news", 2)]:
             self.model.story = dict(level=level)
             if hour >= 10:
@@ -321,13 +353,17 @@ class StreamTests(Stand):
         self.assertEqual(len(self.wire.cards()), 1)
         self.assertIn("2026-12-29 Atlas доступ открыт", self.model.prompts[-1][2])
 
-    def test_a_retried_round_uses_the_current_moscow_day(self):
-        self.feed("feed:a", at("23:55"), "Atlas")
-        self.model.garbage = dict(card="ошибка")
-        self.tick(at("23:58"))
-        self.model.garbage = {}
-        self.tick(at("00:02", 30))
-        self.assertFalse(self.wire.cards())
+    def test_midnight_alone_makes_no_news_old_but_a_whole_day_does(self):
+        for clock, day, came in (("00:02", 30, 1), ("20:00", 30, 1), ("00:30", 31, 0)):
+            with self.subTest(clock=clock, day=day):
+                self.setUp()
+                self.feed("feed:a", at("23:55"), "Atlas")
+                self.model.garbage = dict(card="ошибка")
+                self.tick(at("23:58"))
+                self.model.garbage = {}
+                self.model.page = dict(event="2026-12-29")      # the page dates the event, the evening is over
+                self.tick(at(clock, day))
+                self.assertEqual(len(self.wire.cards()), came)
         self.assertEqual(search(self.archive.db, PROJECT, USER, decisions=True)[0]["stage"], "freshness")
 
     def test_archive_context_after_many_marks_does_not_stop_the_stream(self):
@@ -497,7 +533,7 @@ class StreamTests(Stand):
         self.feed("feed:b", at("08:00", 30), "Atlas 2 is out")
         self.tick(at("08:02", 30))
         self.assertEqual(len(self.wire.cards()), 1)
-        self.assertIn("p1. 2026-12-01 Вышел Atlas 2 — Стало", self.model.prompts[-1][2])
+        self.assertRegex(self.model.prompts[-1][2], r"\([a-z]{4}\) 01\.12 08:02 Вышел Atlas 2 — Стало")
 
     def test_the_first_start_does_not_pour_out_the_day(self):
         self.feed("feed:a", at("08:00"), "Beam утром")
@@ -715,7 +751,7 @@ class StreamTests(Stand):
                     self.tick(at(f"08:{minute:02}"))
                 self.assertIn("Atlas", self.wire.cards()[0]["text"])
                 self.feed("feed:b", at("09:00"), "Beam для голоса")
-                self.tick(at("09:01"))
+                self.tick(at("09:02"))
                 self.assertEqual(len(self.wire.cards()), 2)
                 for hour in range(10, 20):
                     self.feed("feed:b", at(f"{hour}:00"), f"Beam часа {hour}")
@@ -732,7 +768,7 @@ class StreamTests(Stand):
             self.tick(at(f"08:{minute:02}"))
         self.assertLessEqual(self.model.stages().count("triage"), 4)      # one more try in half an hour
         self.feed("feed:b", at("09:00"), "Beam для голоса")
-        self.tick(at("09:01"))
+        self.tick(at("09:02"))
         self.assertEqual(len(self.wire.cards()), 1)
 
     def test_hours_without_a_model_lose_nothing_and_cost_little(self):
@@ -832,7 +868,7 @@ class StreamTests(Stand):
             self.pages[url] = dict(url=page, text="Одна и та же страница", links=[])
         self.tick(at("08:02"))
         self.assertEqual(len(self.wire.cards()), 1)
-        self.assertIn("Уже приходило:\np1. ", self.model.prompts[-1][2])
+        self.assertRegex(self.model.prompts[-1][2], r"Уже приходило:\n\([a-z]{4}\) ")
 
     def test_two_news_of_one_page_both_come(self):
         self.feed("feed:a", at("08:00"), "Beam раз")

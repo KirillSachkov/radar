@@ -1,6 +1,6 @@
 """Find older reports for the card writer. Only a match on the change itself bounds its date."""
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, time as clock, timedelta
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 import json
@@ -14,6 +14,9 @@ from . import article
 from .archive import utc
 from .events import moment
 from .models import ZONE
+
+
+YOUNG = timedelta(hours=24)    # a story this long after its first publication is still news, whatever the calendar says
 
 
 def day(at):
@@ -75,33 +78,41 @@ def archive_reports(desk, members, at):
         if rare not in excerpt.casefold() and rare in links.casefold():
             excerpt += " (ссылка на " + rare + ")"
         rank = sum(weights[w] ** 2 * (4 if w in keys else 1) for w in sorted(common))
-        ranked.append((-rank, day(stamp).isoformat(), version, excerpt))
-    return [dict(date=d, version_id=v, text=t) for _, d, v, t in sorted(ranked)[:8]]
+        ranked.append((-rank, utc(stamp), version, excerpt))
+    return [dict(date=day(s).isoformat(), at=s, version_id=v, text=t) for _, s, v, t in sorted(ranked)[:8]]
 
 
-def verdict(answer, reports, at, important):
-    """An earlier report proves the fact was known by that day, even without an exact release date."""
+def verdict(answer, reports, at, important, seen=None):
+    """An earlier report proves the fact was known by that day, even without an exact release date.
+
+    `seen` is the earliest publication we hold about the story. An ordinary story is news for a day after the first
+    publication: midnight alone makes nothing old. Of an event with no more than a date the end of that day counts."""
     today = day(at)
     try:
         event = date.fromisoformat(str(answer.get("event")))
     except ValueError:
         event = None
-    match = answer.get("earlier")
+    match, report = answer.get("earlier"), None
     if event and (today - event).days > 3:
         return dict(drop="old", event=str(event))
     if type(match) is int and 1 <= match <= len(reports):
-        seen = date.fromisoformat(reports[match - 1]["date"])
-        if (today - seen).days > 3:
-            return dict(drop="old", event=str(seen), bound=True)
-        if event and event > seen:
-            return dict(drop="unknown")
+        report = reports[match - 1]
+        known = date.fromisoformat(report["date"])
+        if (today - known).days > 3:
+            return dict(drop="old", event=str(known), bound=True)
+        if event and event > known:
+            if not report.get("at") or moment(at) - moment(report["at"]) > YOUNG:
+                return dict(drop="unknown")
+            event = known           # the same fact was out the evening before
     basis = answer.get("basis")
     if (not event or event > today or not isinstance(basis, str) or len(basis.strip()) < 5
             or reports and (type(match) is not int or not 0 <= match <= len(reports))):
         return dict(drop="unknown")
-    if event < today and not important:
+    stamps = [datetime.combine(event + timedelta(days=1), clock(), ZONE), *(moment(s) for s in (seen, report and report.get("at")) if s)]
+    first = min(stamps)
+    if event < today and not important and moment(at) - first > YOUNG:
         return dict(drop="minor", event=str(event))
-    return dict(event=str(event), basis=" ".join(basis.split())[:180])
+    return dict(event=str(event), basis=" ".join(basis.split())[:180], first=utc(first.isoformat()))
 
 
 def public_reports(query, at, topic=""):
@@ -118,7 +129,7 @@ def public_reports(query, at, topic=""):
             try:
                 stamp = parsedate_to_datetime(item.findtext("pubDate") or "")
                 if title and stamp.tzinfo and stamp < moment(at):
-                    reports.append(dict(date=stamp.astimezone(ZONE).date().isoformat(), text=title))
+                    reports.append(dict(date=stamp.astimezone(ZONE).date().isoformat(), at=utc(stamp.isoformat()), text=title))
             except (TypeError, ValueError, OverflowError):
                 continue
     except (OSError, HTTPException, ValueError, ElementTree.ParseError):

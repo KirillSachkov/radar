@@ -122,7 +122,7 @@ class BuzzTests(test_pulse.PulseTests):
         say("abc", "12:20", 1)
         self.model.story = dict(sent="p1", fresh="Atlas закрыли", score=9, title="Atlas закрыли")
         self.feed("feed:site", at("13:00"), "Atlas закрывают для всех")
-        self.tick(at("13:02"))
+        self.tick(at("13:05"))
         self.assertIn("Продолжение", self.wire.cards()[-1]["text"])
         self.assertNotIn("Почему шумят", self.wire.cards()[-1]["text"])
         say("defg", "13:20", 2)

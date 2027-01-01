@@ -107,7 +107,7 @@ class Reader(Bot):
         self.note(response, at)
 
     def listen(self, at):
-        """Channels write after the news has come. The card itself then tells why the story is loud, without a new message."""
+        """Channels write and details come after the news. The card itself then tells of them, without a new message."""
         if self.listened and moment(at) - self.listened < timedelta(minutes=1) or self._settings()["paused"]:
             return
         self.listened = moment(at)
@@ -121,9 +121,12 @@ class Reader(Bot):
             key, card = job["assessment_id"], job["card"]
             voices = view.about([job.get("event")], {key}, **bounds[key])
             known = allowed(self.db, self.project, card["buzz"])["channels"] if card.get("buzz") else ()
-            if not loud(voices) or len(voices["channels"]) <= len(known):
+            louder = loud(voices) and len(voices["channels"]) > len(known)
+            more = len(card.get("more", []))
+            if not louder and more <= card.get("shown", 0):
                 continue
-            job["card"]["buzz"] = voices
+            if louder:
+                card["buzz"] = voices
             message = self.message([job], at=at)
             try:
                 self.transport("editMessageText", {name: message[name] for name in message if name in (
@@ -136,8 +139,12 @@ class Reader(Bot):
             except OSError:
                 return
             with self.db:
-                self.db.execute("UPDATE assessments SET snapshot=json_set(snapshot,'$.card.buzz',json(?)) WHERE assessment_id=?",
-                                (json.dumps(voices, ensure_ascii=False), job["assessment_id"]))
+                if louder:
+                    self.db.execute("UPDATE assessments SET snapshot=json_set(snapshot,'$.card.buzz',json(?)) WHERE assessment_id=?",
+                                    (json.dumps(voices, ensure_ascii=False), job["assessment_id"]))
+                if more:
+                    self.db.execute("UPDATE assessments SET snapshot=json_set(snapshot,'$.card.shown',?) WHERE assessment_id=?",
+                                    (more, job["assessment_id"]))
 
     def settle(self, at):
         """Find out whether a card without an answer has reached the chat: neither lost nor sent twice.
@@ -299,6 +306,8 @@ class Reader(Bot):
             lines.append(f'<b>Почему сейчас:</b> {escape(card["finding"])}')
         if card["what"]:
             lines.append(escape(card["what"]))
+        for more in card.get("more", []):
+            lines.append(f'<b>Дополнено {moment(more["at"]).astimezone(self.zone()):%H:%M}:</b> {escape(more["text"])} {anchor(more["url"], "Источник")}')
         lines.append(f'<b>{"Задача" if tool else "Чем полезно"}:</b> {escape(card["why"])}')
         if card.get("try"):
             lines.append(f'<b>Как проверить:</b> {escape(card["try"])}')

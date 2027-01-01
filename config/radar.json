@@ -14,10 +14,10 @@
         "reader": [
           {
             "url": "https://api.aitunnel.ru/v1",
-            "model": "deepseek-v4.1-flash",
+            "model": "deepseek-v4.1-flash-1017",
             "key_env": "AITUNNEL_API_KEY",
-            "input_price": 36,
-            "output_price": 48,
+            "input_price": 14,
+            "output_price": 60,
             "max_tokens": 6000,
             "timeout": 90,
             "options": {
@@ -27,39 +27,19 @@
               "reasoning": {
                 "enabled": false
               },
-              "temperature": 0
-            }
-          },
-          {
-            "url": "https://api.aitunnel.ru/v1",
-            "model": "claude-haiku-5.5",
-            "key_env": "AITUNNEL_API_KEY",
-            "input_price": 20,
-            "output_price": 100,
-            "max_tokens": 6000,
-            "timeout": 90,
-            "options": {},
+              "temperature": 0,
+              "session_id": "radar-reader"
+            },
             "keep": 10000000
           }
         ],
         "editor": [
           {
             "url": "https://api.aitunnel.ru/v1",
-            "model": "claude-haiku-5.5",
+            "model": "deepseek-v4.1-flash-1017",
             "key_env": "AITUNNEL_API_KEY",
-            "input_price": 20,
-            "output_price": 100,
-            "max_tokens": 6000,
-            "timeout": 90,
-            "options": {},
-            "keep": 10000000
-          },
-          {
-            "url": "https://api.aitunnel.ru/v1",
-            "model": "deepseek-v4.1-flash",
-            "key_env": "AITUNNEL_API_KEY",
-            "input_price": 36,
-            "output_price": 48,
+            "input_price": 14,
+            "output_price": 60,
             "max_tokens": 6000,
             "timeout": 90,
             "options": {
@@ -69,10 +49,13 @@
               "reasoning": {
                 "enabled": false
               },
-              "temperature": 0
-            }
+              "temperature": 0,
+              "session_id": "radar-editor"
+            },
+            "keep": 10000000
           }
-        ]
+        ],
+        "plan": 80000000
       },
       "interval": 10
     }
