@@ -1115,7 +1115,7 @@ class Desk:
     def due(self, waiting, at):
         """Whether the waiting candidates are worth a question now. Likeness to a sent story only delays, never drops."""
         if not any(map(pressing, waiting)) and (spread := self.spread(at)):
-            # After a failed question `rest` sets the time of the next one.
+            # After a failed question `Desk.rest` sets the time of the next one.
             last = self.db.execute("SELECT max(at) FROM desk_slots WHERE project=? AND slot GLOB 'stream:*' AND state!='failed'",
                                    (self.project,)).fetchone()[0]
             if last and moment(at) - moment(last) < spread:

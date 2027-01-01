@@ -589,9 +589,11 @@ class EvenTests(Stand):
     def test_an_important_card_keeps_its_place_after_its_sound_is_gone(self):
         plain = sends()
         self.model.decide = lambda items, lines: [dict(row, level="strong" if "Atlas" in row["title"] else "news") for row in plain(items, lines)]
-        self.feed("feed:a", at("10:00"), *[f"Beam {'я' * n}" for n in range(1, 4)], "Atlas")
-        self.now = at("10:02")
-        self.desk.step(self.now, on_saved=self.bot.on_saved)
+        self.feed("feed:a", at("10:00"), *[f"Beam {'я' * n}" for n in range(1, 4)])
+        self.feed("feed:b", at("10:04"), "Atlas")
+        for clock in ("10:02", "10:04", "10:06"):       # the ordinary ones stand in the queue before it
+            self.now = at(clock)
+            self.desk.step(self.now, on_saved=self.bot.on_saved)
         self.minutes("10:40", 50)
         self.assertEqual(["Atlas" in card["text"] for card in self.wire.cards()], [True, False, False, False])
         self.assertTrue(self.wire.cards()[0]["disable_notification"])
@@ -609,7 +611,7 @@ class EvenTests(Stand):
         self.archive.revoke(PROJECT, "feed:b" if "b.example" in source else "feed:a")
         self.minutes("10:04", 2)
         left = self.archive.db.execute("SELECT status,count(*) FROM bot_delivery GROUP BY status").fetchall()
-        self.assertEqual(dict(map(tuple, left)).get("revoked", 0) >= 1, True, [tuple(row) for row in left])
+        self.assertGreaterEqual(dict(map(tuple, left)).get("revoked", 0), 1)
 
     def test_money_ahead_of_the_clock_is_spread_to_midnight(self):
         self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
