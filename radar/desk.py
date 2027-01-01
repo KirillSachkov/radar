@@ -1084,13 +1084,14 @@ class Desk:
     # Money of the day
 
     def kept(self):
-        return min((route.keep for route in self.editor.text), default=0) if self.editor else 0
+        """The money ordinary news does not touch. Above the limit of the route: a reserve for one call is up to a tenth of it."""
+        return min((route.keep for route in self.editor.text), default=0) * 1.2 if self.editor else 0
 
     def scarce(self):
-        """Only the money kept for urgent news is left, or about to be: a reserve for one call is up to a tenth of it."""
-        keep = self.kept()
-        left = self.editor.today()["left"] if keep else None
-        return left is not None and left <= keep * 1.2
+        """Only the money kept for urgent news is left, or about to be."""
+        kept = self.kept()
+        left = self.editor.today()["left"] if kept else None
+        return left is not None and left <= kept
 
     def pace(self, at):
         """How many times longer ordinary news waits. Above 1 when more is spent than the clock allows."""
@@ -1109,12 +1110,14 @@ class Desk:
             return timedelta(0)
         local = moment(at).astimezone(ZONE)
         rest = timedelta(days=1) - timedelta(hours=local.hour, minutes=local.minute, seconds=local.second)
-        return rest * min(1, QUESTION / max(1, today["left"] - self.kept() * 1.2))
+        return rest * min(1, QUESTION / max(1, today["left"] - self.kept()))
 
     def due(self, waiting, at):
         """Whether the waiting candidates are worth a question now. Likeness to a sent story only delays, never drops."""
         if not any(map(pressing, waiting)) and (spread := self.spread(at)):
-            last = self.db.execute("SELECT max(at) FROM desk_slots WHERE project=? AND slot GLOB 'stream:*'", (self.project,)).fetchone()[0]
+            # After a failed question `rest` sets the time of the next one.
+            last = self.db.execute("SELECT max(at) FROM desk_slots WHERE project=? AND slot GLOB 'stream:*' AND state!='failed'",
+                                   (self.project,)).fetchone()[0]
             if last and moment(at) - moment(last) < spread:
                 return False
         if len(waiting) >= ROUND:

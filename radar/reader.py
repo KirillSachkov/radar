@@ -20,7 +20,7 @@ TOAST = {"like": "Учту: такого побольше", "miss": "Учту: �
          "late": "Учту: новость опоздала", "known": "Учту: эту новость ты уже знал"}
 LEVELS = {"urgent": "🚨 Срочно", "strong": "🔥 Важное", "news": "📰 Новость"}
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-LATE = 1800         # seconds after which an unsent message comes without its sound
+LATE = 1800         # seconds after which urgent news is not urgent: it comes in its turn and without a sound
 HEARD = 2 * 86400   # seconds after which a card no longer follows the channels
 PROBES = 10         # numbers without a message after which an unconfirmed card is not looked for further
 
@@ -68,22 +68,27 @@ class Reader(Bot):
         Whatever held the queue back – the money, a failure, a pause – it comes evenly and not as a pile."""
         now = moment(at).timestamp()
         cards = {row["id"]: job for row in rows for job in self._cards(row["id"])[:1]}
-        keys = {job["assessment_id"]: key for key, job in cards.items()}
-        loud = [row["id"] for row in rows if row["urgent"] and row["id"] in cards
-                and now - moment(cards[row["id"]]["change"]["first_seen_at"]).timestamp() < LATE]
-        ahead = []          # A story opens before its continuation, even when only the continuation is urgent.
-        for key in loud:
-            story = [key]
-            while (key := keys.get(cards[key].get("card", {}).get("before"))) and key not in story:
-                story.insert(0, key)
-            ahead += [key for key in story if key not in ahead]
+        places = {job["assessment_id"]: place for place, job in cards.items()}
+
+        def story(place):
+            """The waiting cards of a story up to this one: it opens before its continuation."""
+            found = []
+            while place and place not in found:
+                found.insert(0, place)
+                place = places.get(cards[place].get("card", {}).get("before"))
+            return found
+
+        # `urgent` of the queue is about the sound and goes out with time. The place in the queue stays.
+        order = sorted(cards, key=lambda place: (not cards[place]["change"]["urgent"], place))
+        ahead = [one for row in rows if row["urgent"] and row["id"] in cards
+                 and now - moment(cards[row["id"]]["change"]["first_seen_at"]).timestamp() < LATE for one in story(row["id"])]
         last, = self.db.execute("""SELECT max(attempted) FROM bot_delivery WHERE project=? AND recipient=?
                                    AND status IN ('sent','sending','unknown')""", self.scope).fetchone()
-        if not ahead and (last is None or now - last >= self.gap):
-            ahead = [row["id"] for row in rows if row["id"] in cards][:1]
+        if order and not ahead and (last is None or now - last >= self.gap):
+            ahead = story(order[0])[:1]
         found = {row["id"]: row for row in rows}
         # A withdrawn card is closed without a message, so it does not wait.
-        return [found[key] for key in ahead] + [row for row in rows if row["id"] not in cards]
+        return [found[place] for place in dict.fromkeys(ahead)] + [row for row in rows if row["id"] not in cards]
 
     warned_at = None
 

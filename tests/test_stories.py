@@ -505,12 +505,8 @@ class PaceTests(Stand):
         self.assertLessEqual(settings["plan"] + routes[0]["keep"], 100_000_000)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class EvenTests(Stand):
-    """02.01.2027: nothing from 15:33 to midnight, then ten cards in three minutes."""
+    """01.01.2027: nothing from 15:33 to midnight, then ten cards in three minutes."""
     def minutes(self, start, count):
         for n in range(count):
             self.tick((moment(at(start)) + timedelta(minutes=n)).isoformat())
@@ -564,26 +560,56 @@ class EvenTests(Stand):
         self.assertEqual([b - a for a, b in zip(self.left()[5:], self.left()[6:])], [15])
 
     def test_a_story_opens_before_its_urgent_continuation(self):
+        for clock, both in (("10:12", True), ("10:50", False)):        # fresh, and seen more than half an hour ago
+            with self.subTest(clock):
+                self.setUp()
+                self.model.decide = sends()
+                self.feed("feed:a", at("10:00"), "Atlas", "Beam для голоса")
+                self.minutes("10:02", 1)
+                waiting, = self.archive.db.execute("""SELECT d.id,a.assessment_id FROM bot_delivery d JOIN bot_cards c ON c.delivery=d.id
+                                                      JOIN assessments a USING(assessment_id) WHERE d.status='pending'""").fetchall()
+                self.model.events = {"Compass": dict(s=9, e="compass")}
+                self.feed("feed:b", at("10:04"), "Compass отозван")
+                for minute in range(4, 12):
+                    self.now = at(f"10:{minute:02}")
+                    self.desk.step(self.now, on_saved=self.bot.on_saved)
+                with self.archive.db as db:
+                    key, = db.execute("SELECT max(id) FROM bot_delivery").fetchone()
+                    self.assertNotEqual(key, waiting["id"])
+                    db.execute("UPDATE bot_delivery SET urgent=1 WHERE id=?", (key,))
+                    db.execute("""UPDATE assessments SET snapshot=json_set(snapshot,'$.card.before',?,'$.change.urgent',json('true'))
+                                  WHERE assessment_id=(SELECT assessment_id FROM bot_cards WHERE delivery=?)""", (waiting["assessment_id"], key))
+                self.bot.tick(at=at(clock))
+                rows = lambda: [row[0] for row in self.archive.db.execute("SELECT id FROM bot_delivery WHERE status='sent' ORDER BY message_id")]
+                self.assertEqual(rows()[1:], [waiting["id"], key][:1 + both])
+                self.bot.tick(at=at("11:10"))
+                self.assertEqual(rows()[1:], [waiting["id"], key])
+                self.assertEqual(self.wire.cards()[-1]["reply_parameters"]["message_id"], 2)
+
+    def test_an_important_card_keeps_its_place_after_its_sound_is_gone(self):
+        plain = sends()
+        self.model.decide = lambda items, lines: [dict(row, level="strong" if "Atlas" in row["title"] else "news") for row in plain(items, lines)]
+        self.feed("feed:a", at("10:00"), *[f"Beam {'я' * n}" for n in range(1, 4)], "Atlas")
+        self.now = at("10:02")
+        self.desk.step(self.now, on_saved=self.bot.on_saved)
+        self.minutes("10:40", 50)
+        self.assertEqual(["Atlas" in card["text"] for card in self.wire.cards()], [True, False, False, False])
+        self.assertTrue(self.wire.cards()[0]["disable_notification"])
+
+    def test_an_unanswered_card_counts_for_the_gap_and_a_withdrawn_one_does_not_wait(self):
         self.model.decide = sends()
-        self.feed("feed:a", at("10:00"), "Atlas", "Beam для голоса")
+        self.feed("feed:a", at("10:00"), "Beam", "Beam для голоса")
+        self.feed("feed:b", at("10:00"), "Compass вышел")
+        self.model.events = {"Compass": dict(s=7, e="compass")}
+        self.wire.lost = ["answer"]
         self.minutes("10:02", 1)
-        waiting, = self.archive.db.execute("""SELECT d.id,a.snapshot,a.assessment_id FROM bot_delivery d JOIN bot_cards c ON c.delivery=d.id
-                                              JOIN assessments a USING(assessment_id) WHERE d.status='pending'""").fetchall()
-        self.model.events = {"Compass": dict(s=9, e="compass")}
-        self.feed("feed:b", at("10:04"), "Compass отозван")
-        for minute in range(4, 12):
-            self.now = at(f"10:{minute:02}")
-            self.desk.step(self.now, on_saved=self.bot.on_saved)
-        with self.archive.db as db:
-            key, = db.execute("SELECT max(id) FROM bot_delivery").fetchone()
-            self.assertNotEqual(key, waiting["id"])
-            db.execute("UPDATE bot_delivery SET urgent=1 WHERE id=?", (key,))
-            db.execute("""UPDATE assessments SET snapshot=json_set(snapshot,'$.card.before',?,'$.change.urgent',json('true'))
-                          WHERE assessment_id=(SELECT assessment_id FROM bot_cards WHERE delivery=?)""", (waiting["assessment_id"], key))
-        self.bot.tick(at=at("10:12"))
-        rows = [row[0] for row in self.archive.db.execute("SELECT id FROM bot_delivery WHERE status='sent' ORDER BY message_id")]
-        self.assertEqual(rows[1:], [waiting["id"], key])
-        self.assertEqual(self.wire.cards()[-1]["reply_parameters"]["message_id"], 2)
+        self.assertEqual(self.bot.line(self.archive.db.execute("SELECT * FROM bot_delivery WHERE status='pending'").fetchall(), at("10:03")), [])
+        source, = self.archive.db.execute("""SELECT json_extract(snapshot,'$.source_url') FROM assessments JOIN bot_cards USING(assessment_id)
+                                            JOIN bot_delivery d ON d.id=delivery WHERE d.status='pending' ORDER BY d.id DESC""").fetchone()
+        self.archive.revoke(PROJECT, "feed:b" if "b.example" in source else "feed:a")
+        self.minutes("10:04", 2)
+        left = self.archive.db.execute("SELECT status,count(*) FROM bot_delivery GROUP BY status").fetchall()
+        self.assertEqual(dict(map(tuple, left)).get("revoked", 0) >= 1, True, [tuple(row) for row in left])
 
     def test_money_ahead_of_the_clock_is_spread_to_midnight(self):
         self.models.text = [Route(URL, "m", "k", 1, 1, keep=10_000_000)]
@@ -596,8 +622,17 @@ class EvenTests(Stand):
         self.feed("feed:a", at("15:30"), *[f"Beam {'я' * n}" for n in range(1, 50)])
         self.minutes("16:00", 121)
         self.assertEqual(self.model.stages().count("choice"), 3)        # a pile of 49 used to take five questions at once
+        # A failed question is no question: the next one does not wait an hour for it.
+        with self.archive.db as db:
+            db.execute("UPDATE desk_slots SET state='failed' WHERE slot=(SELECT max(slot) FROM desk_slots WHERE slot GLOB 'stream:*')")
+        self.minutes("18:02", 1)
+        self.assertEqual(self.model.stages().count("choice"), 4)
         # An urgent story does not wait for its turn.
         self.model.mark = dict(s=9, e="atlas")
         self.feed("feed:b", at("18:05"), "Atlas")
         self.minutes("18:06", 2)
-        self.assertEqual(self.model.stages().count("choice"), 4)
+        self.assertEqual(self.model.stages().count("choice"), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
